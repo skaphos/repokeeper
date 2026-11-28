@@ -364,7 +364,7 @@ See [ADR-0001](docs/adr/0001-mcp-server.md) for full architectural decision reco
 - [x] Implement remaining read tools:
   - [x] `build_workspace_inventory` (live health check, all repos)
   - [x] `select_repositories` (combined label/field/name query)
-  - [x] `get_repo_metadata` (source-controlled metadata only)
+  - [x] `get_repo_metadata` (source-controlled metadata, plus the repo's registry checkouts since #392)
   - [x] `get_authoritative_paths` (path hints and entrypoints)
   - [x] `get_related_repositories` (relationship graph)
 - [x] Implement MCP resources:
