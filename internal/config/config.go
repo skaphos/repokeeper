@@ -329,6 +329,13 @@ func EffectiveRoot(configPath string) string {
 // duplicate the registry into config.yaml and orphan the external file that
 // Load reads back from, so the round-trip would not be stable.
 func Save(cfg *Config, path string) error {
+	return save(cfg, path, nil)
+}
+
+// save implements Save. When annotate is non-nil it receives the marshaled
+// document and returns the bytes that are actually written, which lets
+// SaveInitial add guidance comments without a second marshaling path.
+func save(cfg *Config, path string, annotate func([]byte) ([]byte, error)) error {
 	if cfg == nil {
 		return errors.New("config is nil")
 	}
@@ -363,6 +370,11 @@ func Save(cfg *Config, path string) error {
 	data, err := yaml.Marshal(&toWrite)
 	if err != nil {
 		return err
+	}
+	if annotate != nil {
+		if data, err = annotate(data); err != nil {
+			return err
+		}
 	}
 	// Atomic write so a crash mid-write cannot destroy the sole-copy config.
 	return pathutil.WriteFileAtomic(path, data, 0o644)
