@@ -223,7 +223,7 @@ func selectRepositoriesTool() mcp.Tool {
 
 func getRepoMetadataTool() mcp.Tool {
 	return mcp.NewTool("get_repo_metadata",
-		mcp.WithDescription("Source-controlled repo-local metadata only. Returns null if no metadata file exists in the repository."),
+		mcp.WithDescription("Source-controlled repo-local metadata (metadata; null if no metadata file exists in the repository) plus checkouts: every locally registered checkout of the repo from the registry, each with checkout_id, path, status (present, missing, or moved), last_seen, and remote_url, sorted by path. checkouts is [] when none are registered."),
 		mcp.WithToolAnnotation(mcp.ToolAnnotation{
 			ReadOnlyHint: boolPtr(true),
 		}),

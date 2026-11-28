@@ -213,13 +213,29 @@ func resultJSON(result *mcp.CallToolResult) []byte {
 	if _, versioned := envelope["apiVersion"]; !versioned {
 		return raw
 	}
-	// Exactly one non-apiVersion key by construction, so this is deterministic.
+	// Picking "the" payload is only deterministic when there is exactly one.
+	// A tool with supplemental fields (get_repo_metadata's checkouts) must be
+	// read by key with resultField instead of letting map order decide.
+	Expect(envelope).To(HaveLen(2), "resultJSON needs a single-payload envelope; use resultField for supplemental fields")
 	for key, payload := range envelope {
 		if key != "apiVersion" {
 			return payload
 		}
 	}
 	return raw
+}
+
+// resultField returns one named field of the contract envelope from the text
+// content, for tools whose envelope carries more than one field.
+func resultField(result *mcp.CallToolResult, key string) []byte {
+	var envelope map[string]json.RawMessage
+	Expect(json.Unmarshal(rawResultJSON(result), &envelope)).To(Succeed())
+	var version string
+	Expect(json.Unmarshal(envelope["apiVersion"], &version)).To(Succeed())
+	Expect(version).To(Equal(contract.APIVersion))
+	field, ok := envelope[key]
+	Expect(ok).To(BeTrue(), "envelope missing field %q", key)
+	return field
 }
 
 func structuredContentMap(result *mcp.CallToolResult) map[string]any {
@@ -237,6 +253,8 @@ func structuredPayloadMap(result *mcp.CallToolResult) map[string]any {
 	structured := structuredContentMap(result)
 	Expect(structured).To(HaveKey("apiVersion"), "adapter-facing result is missing the contract apiVersion")
 	Expect(structured["apiVersion"]).To(Equal(contract.APIVersion))
+	// As in resultJSON, map order must not choose between several fields.
+	Expect(structured).To(HaveLen(2), "structuredPayloadMap needs a single-payload envelope")
 
 	for key, payload := range structured {
 		if key == "apiVersion" {
@@ -962,7 +980,7 @@ var _ = Describe("MCPServer", func() {
 			Expect(result.IsError).To(BeFalse())
 
 			var resp map[string]any
-			Expect(json.Unmarshal(resultJSON(result), &resp)).To(Succeed())
+			Expect(json.Unmarshal(resultField(result, "metadata"), &resp)).To(Succeed())
 			Expect(resp["name"]).To(Equal("Alpha Service"))
 		})
 
@@ -979,8 +997,122 @@ var _ = Describe("MCPServer", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.IsError).To(BeFalse())
 
-			text := string(resultJSON(result))
+			text := string(resultField(result, "metadata"))
 			Expect(text).To(Equal("null"))
+			// Missing metadata does not hide where the repo is checked out.
+			Expect(structuredContentMap(result)).To(HaveKeyWithValue("checkouts", HaveLen(1)))
+		})
+
+		It("locates the single checkout of a registered repo", func() {
+			result, err := callTool(srv, "get_repo_metadata", map[string]any{
+				"repo": "github.com/example/alpha",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IsError).To(BeFalse())
+
+			// The whole envelope is one JSON object with metadata and checkouts
+			// as siblings; checkouts must never leak into the metadata payload.
+			var envelope map[string]json.RawMessage
+			Expect(json.Unmarshal(rawResultJSON(result), &envelope)).To(Succeed())
+			Expect(envelope).To(HaveLen(3))
+			Expect(envelope).To(HaveKey("apiVersion"))
+			Expect(envelope).To(HaveKey("metadata"))
+
+			var checkouts []map[string]any
+			Expect(json.Unmarshal(resultField(result, "checkouts"), &checkouts)).To(Succeed())
+			Expect(checkouts).To(Equal([]map[string]any{{
+				"checkout_id": "alpha",
+				"path":        fixturePath("/home/user/repos/alpha"),
+				"status":      "present",
+				"last_seen":   "2026-04-01T12:00:00Z",
+				"remote_url":  "git@github.com:example/alpha.git",
+			}}))
+		})
+
+		It("reports the registry's missing status and omits an unknown last_seen", func() {
+			eng.reg.Entries[2].LastSeen = time.Time{}
+
+			result, err := callTool(srv, "get_repo_metadata", map[string]any{
+				"repo": "github.com/example/gamma",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IsError).To(BeFalse())
+
+			var checkouts []map[string]any
+			Expect(json.Unmarshal(resultField(result, "checkouts"), &checkouts)).To(Succeed())
+			Expect(checkouts).To(HaveLen(1))
+			Expect(checkouts[0]).To(HaveKeyWithValue("status", "missing"))
+			Expect(checkouts[0]).To(HaveKeyWithValue("remote_url", ""))
+			Expect(checkouts[0]).NotTo(HaveKey("last_seen"))
+		})
+
+		It("redacts credentials embedded in a checkout's remote URL", func() {
+			eng.reg.Entries[0].RemoteURL = "https://user:s3cret@github.com/example/alpha.git"
+
+			result, err := callTool(srv, "get_repo_metadata", map[string]any{
+				"repo": "github.com/example/alpha",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IsError).To(BeFalse())
+			Expect(string(rawResultJSON(result))).NotTo(ContainSubstring("s3cret"))
+		})
+
+		It("lists every checkout of the repo, sorted by path, whichever one is asked for", func() {
+			// The dev checkout is registered first but sorts after the prod
+			// one, so registry order cannot be what decides the output order.
+			devPath := fixturePath("/home/user/zz-dev/alpha")
+			eng.reg.Entries = append([]registry.Entry{{
+				RepoID:     "github.com/example/alpha",
+				CheckoutID: "alpha-dev",
+				Path:       devPath,
+				RemoteURL:  "git@github.com:example/alpha.git",
+				Type:       "checkout",
+				Status:     registry.StatusMoved,
+				LastSeen:   time.Date(2026, 4, 2, 8, 30, 0, 0, time.UTC),
+			}}, eng.reg.Entries...)
+
+			want := []map[string]any{
+				{
+					"checkout_id": "alpha",
+					"path":        fixturePath("/home/user/repos/alpha"),
+					"status":      "present",
+					"last_seen":   "2026-04-01T12:00:00Z",
+					"remote_url":  "git@github.com:example/alpha.git",
+				},
+				{
+					"checkout_id": "alpha-dev",
+					"path":        devPath,
+					"status":      "moved",
+					"last_seen":   "2026-04-02T08:30:00Z",
+					"remote_url":  "git@github.com:example/alpha.git",
+				},
+			}
+			// A bare repo_id is ambiguous with two checkouts, so each one is
+			// selected by its own unambiguous identifier.
+			for _, repo := range []string{"alpha-dev", fixturePath("/home/user/repos/alpha")} {
+				By(repo)
+				result, err := callTool(srv, "get_repo_metadata", map[string]any{"repo": repo})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.IsError).To(BeFalse(), "%v", result.Content)
+
+				var checkouts []map[string]any
+				Expect(json.Unmarshal(resultField(result, "checkouts"), &checkouts)).To(Succeed())
+				Expect(checkouts).To(Equal(want))
+			}
+		})
+
+		It("resolves a bare checkout name and locates its checkout", func() {
+			eng.reg.Entries[1].CheckoutID = "beta"
+
+			result, err := callTool(srv, "get_repo_metadata", map[string]any{"repo": "beta"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IsError).To(BeFalse(), "%v", result.Content)
+
+			var checkouts []map[string]any
+			Expect(json.Unmarshal(resultField(result, "checkouts"), &checkouts)).To(Succeed())
+			Expect(checkouts).To(HaveLen(1))
+			Expect(checkouts[0]).To(HaveKeyWithValue("checkout_id", "beta"))
+			Expect(checkouts[0]).To(HaveKeyWithValue("path", fixturePath("/home/user/repos/beta")))
 		})
 
 		It("returns error when repo parameter is missing", func() {
@@ -2148,6 +2280,12 @@ var _ = Describe("InProcess MCP Client", func() {
 					HaveKeyWithValue("repo_id", "github.com/example/beta"),
 					HaveKeyWithValue("repo_id", "github.com/example/unknown"),
 				),
+				// The supplemental envelope field, read off the wire.
+				"checkouts": ConsistOf(SatisfyAll(
+					HaveKeyWithValue("checkout_id", "alpha"),
+					HaveKeyWithValue("path", fixturePath("/home/user/repos/alpha")),
+					HaveKeyWithValue("status", "present"),
+				)),
 			}},
 			{name: "get_authoritative_paths", arguments: map[string]any{"repo": "github.com/example/alpha"}, expect: map[string]types.GomegaMatcher{
 				"authoritative": HaveLen(3),
@@ -2476,6 +2614,17 @@ var _ = Describe("InProcess MCP Client", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.IsError).To(BeFalse())
+
+		// Clients validate structuredContent as a record ("expected record,
+		// received array" was a real regression), so after the JSON round trip
+		// the envelope must still be an object, with null metadata and a
+		// checkouts array beside it.
+		structured := structuredContentMap(result)
+		Expect(structured).To(HaveKeyWithValue("apiVersion", contract.APIVersion))
+		Expect(structured).To(HaveKeyWithValue("metadata", BeNil()))
+		Expect(structured).To(HaveKeyWithValue("checkouts", ConsistOf(
+			HaveKeyWithValue("path", fixturePath("/home/user/repos/alpha")),
+		)))
 	})
 
 	It("dedicated: get_authoritative_paths via real client (error when no metadata)", func() {

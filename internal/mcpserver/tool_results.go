@@ -33,7 +33,7 @@ func newToolErrorf(format string, err error) *mcp.CallToolResult {
 }
 
 // newEnvelope builds the adapter contract envelope: the shared apiVersion plus
-// exactly one named payload.
+// one named primary payload.
 //
 // MCP is an adapter-facing surface, so it carries the same contract version as
 // the CLI, from the same constant. DESIGN.md §6.4 records that the CLI action
@@ -54,10 +54,21 @@ func newEnvelope(key string, payload any) map[string]any {
 // text fallback carrying the same bytes as the structured content so the two
 // cannot describe different things.
 func newStructuredResult(key string, payload any) (*mcp.CallToolResult, error) {
-	envelope := newEnvelope(key, payload)
+	result, err := newStructuredEnvelopeResult(newEnvelope(key, payload))
+	if err != nil {
+		return nil, fmt.Errorf("payload %q: %w", key, err)
+	}
+	return result, nil
+}
+
+// newStructuredEnvelopeResult renders an already-built envelope. Tools that
+// report supplemental fields beside their primary payload (see the contract's
+// "supplemental fields") add them to the envelope from newEnvelope and render
+// it here, so structured content is always the envelope object itself.
+func newStructuredEnvelopeResult(envelope map[string]any) (*mcp.CallToolResult, error) {
 	b, err := json.Marshal(envelope)
 	if err != nil {
-		return nil, fmt.Errorf("unable to marshal text fallback JSON for key %q: %w", key, err)
+		return nil, fmt.Errorf("unable to marshal text fallback JSON: %w", err)
 	}
 
 	return &mcp.CallToolResult{
