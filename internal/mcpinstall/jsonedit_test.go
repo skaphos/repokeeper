@@ -150,6 +150,18 @@ func TestJSONDocEdits(t *testing.T) {
 			want: "{\n  \"mcpServers\": {}\n}\n",
 		},
 		{
+			name: "remove first member keeps the object's opening gap",
+			in:   ptr("{\n  \"a\": 1,\n\n\t\"b\": 2\n}\n"),
+			edit: removeKeys("a"),
+			want: "{\n  \"b\": 2\n}\n",
+		},
+		{
+			name: "remove middle member keeps the next member's own gap",
+			in:   ptr("{\n  \"a\": 1,\n  \"repokeeper\": {},\n\n    \"c\": 3\n}\n"),
+			edit: removeKeys("repokeeper"),
+			want: "{\n  \"a\": 1,\n\n    \"c\": 3\n}\n",
+		},
+		{
 			name: "remove drops every duplicate of the key",
 			in:   ptr(`{"a": 1, "b": 2, "a": 3}`),
 			edit: removeKeys("a"),
@@ -221,6 +233,22 @@ func TestJSONDocLookupUsesLastDuplicate(t *testing.T) {
 	}
 	if got := string(doc.value(m)); got != "2" {
 		t.Fatalf("got %s, want the last duplicate (2)", got)
+	}
+}
+
+func TestJSONDocDecodeMemberUsesLastDuplicate(t *testing.T) {
+	t.Parallel()
+	doc := loadTestJSONDoc(t, ptr(`{"mcpServers": {"repokeeper": {"command": 123, "args": ["x"], "command": "/bin/rk"}}}`))
+	m, ok, err := doc.lookup(claudeEntryPath...)
+	if err != nil || !ok {
+		t.Fatalf("lookup: ok=%v err=%v", ok, err)
+	}
+	var srv claudeServer
+	if err := doc.decodeMember(m, "mcpServers.repokeeper", &srv); err != nil {
+		t.Fatalf("a stale earlier duplicate must not be decoded: %v", err)
+	}
+	if srv.Command != "/bin/rk" {
+		t.Fatalf("command: got %q, want the last duplicate", srv.Command)
 	}
 }
 

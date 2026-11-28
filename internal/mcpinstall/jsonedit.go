@@ -263,12 +263,26 @@ func (d *jsonDoc) lookup(keys ...string) (jsonMember, bool, error) {
 
 // decodeMember unmarshals m's value, which must be an object, into dst. field
 // names the member in error messages.
+//
+// Duplicate keys collapse to their last occurrence first, matching the rest
+// of the editor: decoding the object straight into a struct would assign
+// every occurrence in turn, so a stale "command": 123 before the real value
+// would be a type error. Only the decode sees the collapsed object; the file
+// is never rewritten with it.
 func (d *jsonDoc) decodeMember(m jsonMember, field string, dst any) error {
 	v := d.value(m)
 	if v[0] != '{' {
 		return fmt.Errorf("parse %q: %s is not a JSON object (got %s)", d.path, field, jsonKind(v))
 	}
-	if err := json.Unmarshal(v, dst); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(v, &fields); err != nil {
+		return fmt.Errorf("parse %q: %s: %w", d.path, field, err)
+	}
+	collapsed, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("parse %q: %s: %w", d.path, field, err)
+	}
+	if err := json.Unmarshal(collapsed, dst); err != nil {
 		return fmt.Errorf("parse %q: %s: %w", d.path, field, err)
 	}
 	return nil
@@ -423,10 +437,16 @@ func (d *jsonDoc) removeMember(obj jsonObject, idx int) {
 	case len(obj.members) == 1:
 		// Leave an empty object, as JSON.stringify would write it.
 		d.splice(obj.open+1, obj.close, nil)
+	case idx == 0:
+		// First member: the gap after '{' is the object's opening layout, so
+		// keep it and drop the key, value, comma and the next member's gap;
+		// the next member becomes first and takes over the opening gap.
+		d.splice(m.keyStart, obj.members[1].keyStart, nil)
 	case idx < len(obj.members)-1:
-		// Drop the key, value, comma and the next member's leading gap, so the
-		// next member takes over this member's gap.
-		d.splice(m.keyStart, obj.members[idx+1].keyStart, nil)
+		// Middle member: drop its own leading gap, key, value and trailing
+		// comma, stopping where the next member's gap starts, so the next
+		// member keeps its own leading whitespace (a blank line, a tab, ...).
+		d.splice(m.gapStart, obj.members[idx+1].gapStart, nil)
 	default:
 		// Last member: drop the preceding comma along with it.
 		d.splice(obj.members[idx-1].valueEnd, m.valueEnd, nil)
