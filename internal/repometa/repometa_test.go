@@ -274,6 +274,140 @@ func TestValidateRejectsInvalidMetadata(t *testing.T) {
 	}
 }
 
+// knownRepoIDs returns a resolver over a fixed set of IDs, standing in for the
+// registry lookup the CLI supplies.
+func knownRepoIDs(ids ...string) RepoIDResolver {
+	known := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		known[id] = true
+	}
+	return func(repoID string) bool { return known[repoID] }
+}
+
+func TestValidateWarnsOnDanglingRelatedRepoID(t *testing.T) {
+	t.Parallel()
+	metadata := &model.RepoMetadata{
+		Name: "Repo",
+		RelatedRepos: []model.RepoMetadataRelatedRepo{
+			{RepoID: "github.com/org/known", Relationship: "depends-on"},
+			{RepoID: "github.com/org/typo", Relationship: "depends-on"},
+		},
+	}
+
+	warnings, err := Validate(metadata, knownRepoIDs("github.com/org/known"))
+	if err != nil {
+		t.Fatalf("a dangling related repo must not be a validation error, got %v", err)
+	}
+	want := []Warning{{Field: "related_repos", Message: `repo_id "github.com/org/typo" is not in the local registry`}}
+	if !reflect.DeepEqual(warnings, want) {
+		t.Fatalf("expected warnings %#v, got %#v", want, warnings)
+	}
+	if got := warnings[0].String(); got != `related_repos: repo_id "github.com/org/typo" is not in the local registry` {
+		t.Fatalf("unexpected warning text %q", got)
+	}
+}
+
+func TestValidateRelatedRepoResolution(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		related  []model.RepoMetadataRelatedRepo
+		resolve  RepoIDResolver
+		wantIDs  []string
+		wantNone bool
+	}{
+		{
+			name:     "nil resolver skips the check",
+			related:  []model.RepoMetadataRelatedRepo{{RepoID: "github.com/org/missing"}},
+			resolve:  nil,
+			wantNone: true,
+		},
+		{
+			name:     "all IDs resolve",
+			related:  []model.RepoMetadataRelatedRepo{{RepoID: "github.com/org/a"}, {RepoID: "github.com/org/b"}},
+			resolve:  knownRepoIDs("github.com/org/a", "github.com/org/b"),
+			wantNone: true,
+		},
+		{
+			name:     "surrounding whitespace is trimmed before lookup",
+			related:  []model.RepoMetadataRelatedRepo{{RepoID: "  github.com/org/a\t"}},
+			resolve:  knownRepoIDs("github.com/org/a"),
+			wantNone: true,
+		},
+		{
+			// The registry and get_related_repositories compare repo_id
+			// exactly, so a case mismatch is a dangling reference too.
+			name:    "lookup is case-sensitive like the registry",
+			related: []model.RepoMetadataRelatedRepo{{RepoID: "github.com/Org/A"}},
+			resolve: knownRepoIDs("github.com/org/a"),
+			wantIDs: []string{"github.com/Org/A"},
+		},
+		{
+			name: "a repeated ID is reported once, in sorted order",
+			related: []model.RepoMetadataRelatedRepo{
+				{RepoID: "github.com/org/z", Relationship: "depends-on"},
+				{RepoID: "github.com/org/m", Relationship: "depends-on"},
+				{RepoID: "github.com/org/m", Relationship: "documents"},
+			},
+			resolve: knownRepoIDs(),
+			wantIDs: []string{"github.com/org/m", "github.com/org/z"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			warnings, err := Validate(&model.RepoMetadata{Name: "Repo", RelatedRepos: tt.related}, tt.resolve)
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if tt.wantNone {
+				if len(warnings) != 0 {
+					t.Fatalf("expected no warnings, got %#v", warnings)
+				}
+				return
+			}
+			if len(warnings) != len(tt.wantIDs) {
+				t.Fatalf("expected %d warnings, got %#v", len(tt.wantIDs), warnings)
+			}
+			for i, id := range tt.wantIDs {
+				if !strings.Contains(warnings[i].Message, `"`+id+`"`) {
+					t.Fatalf("warning %d: expected repo_id %q, got %q", i, id, warnings[i].Message)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateKeepsErrorsAndWarningsSeparate(t *testing.T) {
+	t.Parallel()
+	if _, err := Validate(nil, knownRepoIDs()); err == nil || !strings.Contains(err.Error(), "repo metadata is required") {
+		t.Fatalf("expected nil-metadata error, got %v", err)
+	}
+
+	// An empty repo_id stays a structural error and is not double-reported as
+	// a warning; a dangling sibling is still warned about alongside it.
+	metadata := &model.RepoMetadata{
+		Name: "Repo",
+		RelatedRepos: []model.RepoMetadataRelatedRepo{
+			{Relationship: "depends-on"},
+			{RepoID: "github.com/org/missing"},
+		},
+	}
+	warnings, err := Validate(metadata, knownRepoIDs())
+	if err == nil || !strings.Contains(err.Error(), "related_repos entries require repo_id") {
+		t.Fatalf("expected missing repo_id error, got %v", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Message, "github.com/org/missing") {
+		t.Fatalf("expected a single warning for the dangling repo_id, got %#v", warnings)
+	}
+
+	// Validate must not mutate its input while canonicalizing.
+	if metadata.RelatedRepos[0].Relationship != "depends-on" || metadata.APIVersion != "" {
+		t.Fatalf("Validate mutated its input: %#v", metadata)
+	}
+}
+
 func testAbsolutePath() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(`C:\`, "tmp", "README.md")
