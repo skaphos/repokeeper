@@ -44,9 +44,12 @@ func resolveRepo(reg *registry.Registry, repo string) (*registry.Entry, error) {
 
 	// checkout_id is the next-most-specific selector. Reject collisions rather
 	// than picking an arbitrary repository when two entries share an ID.
+	// Match the effective ID, not the stored field: a legacy inline registry
+	// has no stored IDs, and get_repo_metadata advertises the derived ones, so
+	// an ID a tool reported must resolve when passed back.
 	var checkoutMatches []int
 	for i := range reg.Entries {
-		if reg.Entries[i].CheckoutID == repo {
+		if reg.Entries[i].EffectiveCheckoutID() == repo {
 			checkoutMatches = append(checkoutMatches, i)
 		}
 	}

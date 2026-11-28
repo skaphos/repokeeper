@@ -78,7 +78,8 @@ func repoCheckouts(reg *registry.Registry, resolved registry.Entry) []repoChecko
 	checkouts := make([]repoCheckoutEntry, 0, len(matches))
 	for _, match := range matches {
 		checkouts = append(checkouts, repoCheckoutEntry{
-			CheckoutID: match.CheckoutID,
+			// Always the effective ID resolveRepo accepts, so it round-trips.
+			CheckoutID: match.EffectiveCheckoutID(),
 			Path:       match.Path,
 			Status:     string(match.Status),
 			LastSeen:   observedTime(match.LastSeen),

@@ -1115,6 +1115,35 @@ var _ = Describe("MCPServer", func() {
 			Expect(checkouts[0]).To(HaveKeyWithValue("path", fixturePath("/home/user/repos/beta")))
 		})
 
+		It("accepts an advertised checkout_id back from a legacy registry with no stored IDs", func() {
+			// An inline config registry skips registry.Load, so its entries carry
+			// no checkout_id; the response advertises path-derived IDs instead,
+			// and those must resolve on the follow-up call.
+			for _, e := range eng.reg.Entries {
+				Expect(e.CheckoutID).To(BeEmpty(), "fixture must be a legacy registry")
+			}
+
+			first, err := callTool(srv, "get_repo_metadata", map[string]any{"repo": "github.com/example/alpha"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(first.IsError).To(BeFalse(), "%v", first.Content)
+			var checkouts []map[string]any
+			Expect(json.Unmarshal(resultField(first, "checkouts"), &checkouts)).To(Succeed())
+			Expect(checkouts).To(HaveLen(1))
+			advertised, ok := checkouts[0]["checkout_id"].(string)
+			Expect(ok).To(BeTrue())
+			Expect(advertised).NotTo(BeEmpty())
+
+			second, err := callTool(srv, "get_repo_metadata", map[string]any{"repo": advertised})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second.IsError).To(BeFalse(), "advertised checkout_id %q did not resolve: %v", advertised, second.Content)
+			Expect(json.Unmarshal(resultField(second, "checkouts"), &checkouts)).To(Succeed())
+			Expect(checkouts).To(ConsistOf(HaveKeyWithValue("path", fixturePath("/home/user/repos/alpha"))))
+			// Resolution is read-only: the registry still holds no stored IDs.
+			for _, e := range eng.reg.Entries {
+				Expect(e.CheckoutID).To(BeEmpty())
+			}
+		})
+
 		It("returns error when repo parameter is missing", func() {
 			result, err := callTool(srv, "get_repo_metadata", nil)
 			Expect(err).NotTo(HaveOccurred())

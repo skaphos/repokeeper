@@ -184,6 +184,16 @@ func (r *Registry) resolveCheckoutID(entry Entry) string {
 	return candidate
 }
 
+// EffectiveCheckoutID is the checkout_id lookups treat this entry as having:
+// the stored ID, or for a legacy entry that never went through Load/Upsert
+// (such as a registry embedded inline in the config file) the ID derived from
+// its path. It does not mutate the entry, so read paths stay race-free.
+// Anything that advertises a checkout_id and anything that resolves one must
+// both use it, or a reported ID may not resolve.
+func (e Entry) EffectiveCheckoutID() string {
+	return checkoutIDFromEntry(e)
+}
+
 func checkoutIDFromEntry(entry Entry) string {
 	if entry.CheckoutID != "" {
 		return entry.CheckoutID
