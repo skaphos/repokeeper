@@ -100,9 +100,11 @@ The current MCP server exposes 14 tools organized by intent. Most tools are read
 `get_repo_metadata` returns `metadata` (the repo's `.repokeeper-repo.yaml`, or `null` when it has
 none) and, beside it, a `checkouts` array that locates the repo on this machine, so one call both
 describes and finds it. The metadata file stays machine-agnostic: `checkouts` is built from the
-local registry at call time and is never written to the file. Every registered checkout sharing
-the repo's `repo_id` is listed, sorted by `path` (then `checkout_id`); the array is `[]`, never
-`null`, when there are none.
+local registry at call time and is never written to the file. The repo must be registered: an
+unregistered identifier returns the same "not found in registry" error as before, not an empty
+`checkouts`. Every registered checkout sharing the repo's `repo_id` is listed, sorted by `path`
+(then `checkout_id`), so the array always includes the checkout that was looked up. Each entry
+always has `checkout_id`, `path`, `status`, and `remote_url`; `last_seen` is optional.
 
 | Field | Meaning |
 |---|---|
