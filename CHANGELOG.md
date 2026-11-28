@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/skaphos/repokeeper/compare/v2.1.0...v2.1.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** label the container image with its MCP server name ([#413](https://github.com/skaphos/repokeeper/issues/413)) ([d014577](https://github.com/skaphos/repokeeper/commit/d014577a13657cda7b4c41948ecd3059a91e9f82))
+
 ## [2.1.0](https://github.com/skaphos/repokeeper/compare/v2.0.2...v2.1.0) (2026-11-28)
 
 
