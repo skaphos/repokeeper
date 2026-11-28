@@ -331,7 +331,7 @@ Set it when you create the config with `--ignored-paths`:
 repokeeper init --ignored-paths archive/old-service,/srv/mirrors/linux
 ```
 
-`init` trims whitespace around each comma-separated entry, drops empty entries and duplicates, resolves relative entries, and rejects entries containing `*`. It writes absolute paths:
+`init` trims whitespace around each comma-separated entry, drops empty entries and exact duplicates, and rejects entries containing `*`. It writes each entry as the absolute path that scan reports for that repository. If the workspace root is itself a symlink, entries under it are written under the link's target, because that is the directory scan walks. Entries that differ only in letter case are both kept, because scan compares paths case-sensitively. For example:
 
 ```yaml
 ignored_paths:

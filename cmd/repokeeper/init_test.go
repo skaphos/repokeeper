@@ -23,23 +23,32 @@ func runInitIn(t *testing.T, ignoredPaths string, force bool, repos ...string) (
 
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, config.LocalConfigFilename)
-	for _, name := range repos {
-		repoPath := filepath.Join(tmp, name)
-		mustRunGit(t, tmp, "init", repoPath)
-		mustRunGit(t, repoPath, "commit", "--allow-empty", "-m", "init")
-	}
-	return tmp, cfgPath, runInitWithConfig(t, cfgPath, ignoredPaths, force)
+	makeGitRepos(t, tmp, repos...)
+	return tmp, cfgPath, runInitWithConfig(t, tmp, cfgPath, ignoredPaths, force)
 }
 
-// runInitWithConfig runs init for an explicit config path and restores the
-// shared command flag state afterwards. Callers hold commandTestStateMu.
-func runInitWithConfig(t *testing.T, cfgPath, ignoredPaths string, force bool) error {
+// makeGitRepos creates one committed git repository per name under dir.
+func makeGitRepos(t *testing.T, dir string, repos ...string) {
+	t.Helper()
+	for _, name := range repos {
+		repoPath := filepath.Join(dir, name)
+		mustRunGit(t, dir, "init", repoPath)
+		mustRunGit(t, repoPath, "commit", "--allow-empty", "-m", "init")
+	}
+}
+
+// runInitWithConfig runs init from workDir with --config set to cfgArg (which
+// may be relative to workDir) and restores the shared command flag state
+// afterwards. Callers hold commandTestStateMu.
+func runInitWithConfig(t *testing.T, workDir, cfgArg, ignoredPaths string, force bool) error {
 	t.Helper()
 	prevConfig, _ := rootCmd.PersistentFlags().GetString("config")
-	_ = rootCmd.PersistentFlags().Set("config", cfgPath)
+	_ = rootCmd.PersistentFlags().Set("config", cfgArg)
 	defer func() { _ = rootCmd.PersistentFlags().Set("config", prevConfig) }()
 	origWD, _ := os.Getwd()
-	_ = os.Chdir(filepath.Dir(cfgPath))
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatalf("chdir %q: %v", workDir, err)
+	}
 	defer func() { _ = os.Chdir(origWD) }()
 
 	_ = initCmd.Flags().Set("ignored-paths", ignoredPaths)
@@ -122,7 +131,7 @@ func TestInitRejectsGlobIgnoredPathsWithoutTouchingExistingConfig(t *testing.T) 
 	}
 
 	commandTestStateMu.Lock()
-	err = runInitWithConfig(t, cfgPath, "**/vendor/**", true)
+	err = runInitWithConfig(t, filepath.Dir(cfgPath), cfgPath, "**/vendor/**", true)
 	commandTestStateMu.Unlock()
 	if err == nil || !strings.Contains(err.Error(), "--ignored-paths") {
 		t.Fatalf("expected --ignored-paths validation error, got %v", err)
@@ -134,6 +143,95 @@ func TestInitRejectsGlobIgnoredPathsWithoutTouchingExistingConfig(t *testing.T) 
 	if !bytes.Equal(before, after) {
 		t.Fatal("rejected forced init modified the existing config")
 	}
+}
+
+// assertOnlyRegistered checks that the registry holds exactly the repository
+// named keep and that every ignored path is byte-for-byte a sibling of the
+// path discovery reported for it, i.e. written in discovery's own form.
+func assertOnlyRegistered(t *testing.T, cfg *config.Config, keep string, ignoredNames ...string) {
+	t.Helper()
+	if len(cfg.Registry.Entries) != 1 || filepath.Base(cfg.Registry.Entries[0].Path) != keep {
+		t.Fatalf("expected only %q in the registry, got %#v", keep, cfg.Registry.Entries)
+	}
+	discoveredParent := filepath.Dir(cfg.Registry.Entries[0].Path)
+	var want []string
+	for _, name := range ignoredNames {
+		want = append(want, filepath.Join(discoveredParent, name))
+	}
+	if !slices.Equal(cfg.IgnoredPaths, want) {
+		t.Fatalf("ignored paths = %#v, want %#v (discovery form)", cfg.IgnoredPaths, want)
+	}
+}
+
+// With --config under a symlinked workspace root, discovery walks the link's
+// target, so the ignored entry must be written under the target too.
+func TestInitIgnoredPathsUnderSymlinkedRoot(t *testing.T) {
+	commandTestStateMu.Lock()
+	defer commandTestStateMu.Unlock()
+
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	if err := os.Mkdir(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realRoot, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	makeGitRepos(t, realRoot, "keep", "skip")
+
+	cfgPath := filepath.Join(link, config.LocalConfigFilename)
+	if err := runInitWithConfig(t, base, cfgPath, "skip", false); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load generated config: %v", err)
+	}
+	assertOnlyRegistered(t, cfg, "keep", "skip")
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IgnoredPaths[0] != filepath.Join(resolved, "skip") {
+		t.Fatalf("expected ignored path under the link target %q, got %q", resolved, cfg.IgnoredPaths[0])
+	}
+}
+
+// A relative --config gives a relative workspace root ("."); entries must still
+// be absolute because discovery reports absolute paths.
+func TestInitIgnoredPathsWithRelativeConfig(t *testing.T) {
+	commandTestStateMu.Lock()
+	defer commandTestStateMu.Unlock()
+
+	root := t.TempDir()
+	makeGitRepos(t, root, "keep", "old")
+	if err := runInitWithConfig(t, root, config.LocalConfigFilename, "old", false); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	cfg, err := config.Load(filepath.Join(root, config.LocalConfigFilename))
+	if err != nil {
+		t.Fatalf("load generated config: %v", err)
+	}
+	assertOnlyRegistered(t, cfg, "keep", "old")
+	if !filepath.IsAbs(cfg.IgnoredPaths[0]) {
+		t.Fatalf("expected an absolute ignored path, got %q", cfg.IgnoredPaths[0])
+	}
+}
+
+// Case variants are both kept, so whichever spelling discovery reports (it
+// reports the on-disk "repo") is present and the repository stays unregistered
+// on every OS, including case-insensitive Windows filesystems.
+func TestInitIgnoredPathsKeepsCaseVariants(t *testing.T) {
+	_, cfgPath, err := runInitIn(t, "Repo,repo", false, "keep", "repo")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load generated config: %v", err)
+	}
+	assertOnlyRegistered(t, cfg, "keep", "Repo", "repo")
 }
 
 func TestInitHelpDocumentsIgnoredPaths(t *testing.T) {
