@@ -266,7 +266,12 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 
-	if cfg.Registry == nil && cfg.RegistryPath != "" {
+	if cfg.Registry != nil {
+		// A registry embedded in the config file is decoded straight from the
+		// YAML above and never passes through registry.Load, so it would keep
+		// legacy entries without a checkout_id. Assign them the same way.
+		cfg.Registry.NormalizeCheckoutIDs()
+	} else if cfg.RegistryPath != "" {
 		// A missing registry file is not fatal for first-run/new-config flows.
 		reg, err := registry.Load(ResolveRegistryPath(path, cfg.RegistryPath))
 		if err != nil {

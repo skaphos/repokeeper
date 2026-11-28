@@ -141,6 +141,16 @@ func (r *Registry) ensureCheckoutIDs() {
 	}
 }
 
+// NormalizeCheckoutIDs gives every entry a stored checkout_id, exactly as Load
+// does for a registry file: stored IDs are trimmed, and each legacy entry gets
+// an unused ID from the same allocator, so two checkouts with the same
+// directory name stay distinct. Call it on a registry decoded any other way,
+// such as one embedded in the config file, before the registry is shared: it
+// mutates entries so that later lookups can stay read-only.
+func (r *Registry) NormalizeCheckoutIDs() {
+	r.ensureCheckoutIDs()
+}
+
 // resolveCheckoutID determines the checkout_id for an incoming entry.
 //
 // An explicit checkout_id always wins and is stable across moves (this is what
@@ -185,9 +195,11 @@ func (r *Registry) resolveCheckoutID(entry Entry) string {
 }
 
 // EffectiveCheckoutID is the checkout_id lookups treat this entry as having:
-// the stored ID, or for a legacy entry that never went through Load/Upsert
-// (such as a registry embedded inline in the config file) the ID derived from
-// its path. It does not mutate the entry, so read paths stay race-free.
+// the stored ID, or for a legacy entry that never went through Load, Upsert or
+// NormalizeCheckoutIDs the ID derived from its path. Registries from Load and
+// config.Load (including one embedded in the config file) are normalized, so
+// for them this is always the stored ID; the fallback covers registries built
+// in code. It does not mutate the entry, so read paths stay race-free.
 // Anything that advertises a checkout_id and anything that resolves one must
 // both use it, or a reported ID may not resolve.
 func (e Entry) EffectiveCheckoutID() string {

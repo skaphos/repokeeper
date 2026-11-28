@@ -186,6 +186,66 @@ var _ = Describe("Config", func() {
 		Expect(reloaded.Registry.Entries).To(HaveLen(1))
 	})
 
+	It("assigns checkout IDs to an inline registry the same way registry.Load does", func() {
+		dir := GinkgoT().TempDir()
+		// Legacy entries with no checkout_id, two of them sharing a directory
+		// name, plus an explicit ID that must be kept as is (trimmed).
+		const inline = `registry:
+  repos:
+    - repo_id: github.com/acme/app
+      path: /work/a/app
+      remote_url: ""
+      status: present
+    - repo_id: github.com/acme/app
+      path: /work/b/app
+      remote_url: ""
+      status: present
+    - repo_id: github.com/acme/lib
+      checkout_id: " lib-main "
+      path: /work/lib
+      remote_url: ""
+      status: present
+`
+		const file = `repos:
+  - repo_id: github.com/acme/app
+    path: /work/a/app
+    remote_url: ""
+    status: present
+  - repo_id: github.com/acme/app
+    path: /work/b/app
+    remote_url: ""
+    status: present
+  - repo_id: github.com/acme/lib
+    checkout_id: " lib-main "
+    path: /work/lib
+    remote_url: ""
+    status: present
+`
+		cfgPath := filepath.Join(dir, ".repokeeper.yaml")
+		Expect(os.WriteFile(cfgPath, []byte(inline), 0o644)).To(Succeed())
+		regPath := filepath.Join(dir, "registry.yaml")
+		Expect(os.WriteFile(regPath, []byte(file), 0o644)).To(Succeed())
+
+		loaded, err := config.Load(cfgPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded.Registry).NotTo(BeNil())
+		fromFile, err := registry.Load(regPath)
+		Expect(err).NotTo(HaveOccurred())
+
+		ids := make([]string, 0, len(loaded.Registry.Entries))
+		for _, entry := range loaded.Registry.Entries {
+			Expect(entry.CheckoutID).NotTo(BeEmpty(), "inline entry %s has no checkout_id", entry.Path)
+			ids = append(ids, entry.CheckoutID)
+		}
+		Expect(ids[0]).NotTo(Equal(ids[1]), "same-named checkouts must stay distinct")
+		Expect(ids[2]).To(Equal("lib-main"))
+		fileIDs := make([]string, 0, len(fromFile.Entries))
+		for _, entry := range fromFile.Entries {
+			fileIDs = append(fileIDs, entry.CheckoutID)
+		}
+		Expect(ids).To(Equal(fileIDs), "inline and file registries must get identical checkout IDs")
+	})
+
 	It("loads registry_path relative to config file directory", func() {
 		dir := GinkgoT().TempDir()
 		regPath := filepath.Join(dir, "state", "registry.yaml")
