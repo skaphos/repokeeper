@@ -87,6 +87,9 @@ Pass --write to save the proposal. Overwriting an existing file requires
 		if err := writeMetadataPreview(cmd.OutOrStdout(), existingPath, proposed, existingErr); err != nil {
 			return err
 		}
+		if err := validateIndexProposal(cmd, proposal, cfg.Registry, ""); err != nil {
+			return fmt.Errorf("invalid repo metadata proposal: %w", err)
+		}
 		if !writeFile {
 			infof(cmd, "preview only; rerun with --write to save repo metadata")
 			return nil
@@ -223,6 +226,9 @@ Pass --write to save the proposals. Overwriting existing files requires
 			}
 			if err := writeMetadataPreview(cmd.OutOrStdout(), proposal.target, proposed, proposal.existingErr); err != nil {
 				return err
+			}
+			if err := validateIndexProposal(cmd, proposal.proposal, cfg.Registry, proposal.entry.RepoID+": "); err != nil {
+				return fmt.Errorf("invalid repo metadata proposal for %s: %w", proposal.entry.RepoID, err)
 			}
 		}
 		if !writeFile {
@@ -475,6 +481,37 @@ func guessRepoMetadataDefaults(entry registry.Entry, existing *model.RepoMetadat
 	metadata.Paths.Authoritative = detectAuthoritativePaths(entry.Path)
 	metadata.Paths.LowValue = detectLowValuePaths(entry.Path)
 	return metadata
+}
+
+// validateIndexProposal validates a proposal the way repometa.Save will, so a
+// proposal that cannot be written fails before the write is confirmed rather
+// than after. It runs after the preview so the user still sees what was
+// proposed.
+//
+// related_repos IDs missing from the registry are reported as warnings on
+// stderr (suppressed by --quiet) and never fail the command: the related
+// repository may simply not be cloned on this machine. For the same reason they
+// do not raise the exit code, so `index --write` that saved the file exits 0.
+// prefix labels each warning with its repository in multi-repo output.
+func validateIndexProposal(cmd *cobra.Command, proposal *model.RepoMetadata, reg *registry.Registry, prefix string) error {
+	warnings, err := repometa.Validate(proposal, registryRepoIDResolver(reg))
+	for _, warning := range warnings {
+		infof(cmd, "warning: %s%s", prefix, warning)
+	}
+	return err
+}
+
+// registryRepoIDResolver adapts the loaded registry to repometa's resolver. It
+// matches repo_id exactly through Registry.FindByRepoID, the same lookup
+// get_related_repositories uses to attach a path, so a related repo warned
+// about here is exactly one that tool would return without a path. Every
+// registry entry counts, whatever its status: a repo marked missing is still
+// known. A nil registry yields a nil resolver, which skips the check.
+func registryRepoIDResolver(reg *registry.Registry) repometa.RepoIDResolver {
+	if reg == nil {
+		return nil
+	}
+	return func(repoID string) bool { return reg.FindByRepoID(repoID) != nil }
 }
 
 func fallbackMetadataPath(repoRoot, current string) string {
