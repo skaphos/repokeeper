@@ -83,14 +83,18 @@ cmd_publish() {
 	mcp-publisher publish "$file"
 }
 
-# registry_serves reports whether the registry lists exactly this name and
-# version. The registry wraps each result as {"server": {...}, "_meta": {...}},
-# and search is a substring match, so compare the exact name and version.
+# registry_serves reports whether the registry serves exactly this name and
+# version. It asks for that version directly
+# (GET /v0/servers/{name}/versions/{version}, 404 when absent) rather than
+# searching: search is paginated (30 per page), so a version on a later page
+# would look unpublished. The name's "/" must be sent as %2F. The response
+# wraps the entry as {"server": {...}, "_meta": {...}}.
 registry_serves() {
-	local name="$1" version="$2" body
-	body="$(curl --silent --fail --get --data-urlencode "search=$name" "$MCP_REGISTRY_API" || true)"
+	local name="$1" version="$2" url body
+	url="$MCP_REGISTRY_API/$(jq --raw-output --null-input --arg s "$name" '$s | @uri')/versions/$(jq --raw-output --null-input --arg s "$version" '$s | @uri')"
+	body="$(curl --silent --fail "$url" || true)"
 	jq --exit-status --arg n "$name" --arg v "$version" \
-		'any(.servers[]?; .server.name == $n and .server.version == $v)' <<<"$body" >/dev/null 2>&1
+		'.server.name == $n and .server.version == $v' <<<"$body" >/dev/null 2>&1
 }
 
 # is-published checks once, for skipping a publish that already happened.
