@@ -59,11 +59,24 @@ cmd_stamp() {
 	# abort mid-write, and an empty array succeeds while silently leaving every
 	# package version unstamped, publishing an entry whose package points at a
 	# tag that was never built.
+	#
+	# The registry rejects a "version" field on OCI packages: the version must
+	# be the image tag in "identifier" (ghcr.io/skaphos/repokeeper:2.1.1). Any
+	# tag or digest already on the identifier is replaced, without touching a
+	# registry host's port (only a ":" after the last "/" is a tag). Other
+	# package types keep a "version" field.
 	jq --exit-status --arg v "$version" '
+		def untagged: split("@")[0] | sub(":[^/]*$"; "");
 		if ((.packages // []) | length) == 0 then
 			error("server.json declares no packages; refusing to stamp an entry MCP clients cannot run")
 		else
-			.version = $v | .packages |= map(.version = $v)
+			.version = $v
+			| .packages |= map(
+				if .registryType == "oci" then
+					.identifier = (.identifier | untagged) + ":" + $v | del(.version)
+				else
+					.version = $v
+				end)
 		end
 	' "$file" >"$tmp"
 	[ -s "$tmp" ] || die "stamping produced an empty server.json"
