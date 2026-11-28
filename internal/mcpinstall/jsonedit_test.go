@@ -4,6 +4,7 @@ package mcpinstall
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -264,7 +265,9 @@ func TestLoadJSONDocRejectsUnfaithfulInput(t *testing.T) {
 			t.Errorf("%s: expected parse error", name)
 			continue
 		}
-		if !strings.Contains(err.Error(), path) {
+		// The path is %q-quoted in the message, which doubles each backslash
+		// on Windows, so look for the quoted form.
+		if !strings.Contains(err.Error(), strconv.Quote(path)) {
 			t.Errorf("%s: error %q does not name the path", name, err)
 		}
 	}
