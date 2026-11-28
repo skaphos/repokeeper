@@ -105,7 +105,7 @@ planning and agent-status commands are not promised by this inventory.
 | `get_workspace_config` | read | `config` |
 | `build_workspace_inventory` | read | `inventory` |
 | `select_repositories` | read | `repositories` |
-| `get_repo_metadata` | read | `metadata` (`null` when the repo has none) |
+| `get_repo_metadata` | read | `metadata` (`null` when the repo has none), plus supplemental `checkouts` |
 | `get_authoritative_paths` | read | `paths` |
 | `get_related_repositories` | read | `repositories` |
 | `plan_sync` | **read** | `plan` |
@@ -124,6 +124,14 @@ matching the resource's required config fields below. It additionally reports `c
 and `repo_count`; the embedded `registry` remains resource-only.
 The `set_labels` response's inner `labels` field is always an object, including `{}`
 after the last label is removed.
+The `get_repo_metadata` envelope carries `checkouts` beside `metadata`: every registered checkout
+sharing the repo's `repo_id`, sorted by `path` then `checkout_id`. The tool requires a registered
+repo, so `checkouts` always includes the checkout that was looked up; an unregistered identifier is
+a tool error ("not found in registry"), not an empty list. Each entry has the required fields
+`checkout_id`, `path`, `status` (`present`, `missing`, or `moved`, as stored in the registry), and
+`remote_url` (credentials redacted, `""` when there is none), and the optional `last_seen`
+(omitted when unknown). It is built from the machine-local registry; the repo-local metadata file
+itself never records checkouts.
 
 ### MCP resources
 

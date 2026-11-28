@@ -92,10 +92,44 @@ The current MCP server exposes 14 tools organized by intent. Most tools are read
 | `build_workspace_inventory` | Live health check across all repos |
 | `select_repositories` | Query by label, field selector, or name match |
 | `get_repository_context` | Deep single-repo context (git state, metadata, labels) |
-| `get_repo_metadata` | Source-controlled repo-local metadata only |
+| `get_repo_metadata` | Source-controlled repo-local metadata, plus the repo's registered local checkouts |
 | `get_authoritative_paths` | Path hints and entrypoints for a repo |
 | `get_related_repositories` | Relationship graph from repo metadata |
 | `get_workspace_config` | Current workspace configuration |
+
+`get_repo_metadata` returns `metadata` (the repo's `.repokeeper-repo.yaml`, or `null` when it has
+none) and, beside it, a `checkouts` array that locates the repo on this machine, so one call both
+describes and finds it. The metadata file stays machine-agnostic: `checkouts` is built from the
+local registry at call time and is never written to the file. The repo must be registered: an
+unregistered identifier returns the same "not found in registry" error as before, not an empty
+`checkouts`. Every registered checkout sharing the repo's `repo_id` is listed, sorted by `path`
+(then `checkout_id`), so the array always includes the checkout that was looked up. Each entry
+always has `checkout_id`, `path`, `status`, and `remote_url`; `last_seen` is optional.
+
+| Field | Meaning |
+|---|---|
+| `checkout_id` | Checkout identifier; pass it as `repo` to select this checkout |
+| `path` | Absolute checkout path |
+| `status` | Registry path state: `present`, `missing`, or `moved` |
+| `last_seen` | When a scan last saw the checkout (RFC 3339); omitted when unknown |
+| `remote_url` | Registered remote URL with credentials redacted; `""` when there is none |
+
+```json
+{
+  "apiVersion": "skaphos.io/repokeeper/v1",
+  "metadata": {"name": "Example Service", "labels": {"kind": "service"}},
+  "checkouts": [{
+    "checkout_id": "example-service",
+    "path": "/home/me/src/example-service",
+    "status": "present",
+    "last_seen": "2026-11-27T18:04:11Z",
+    "remote_url": "git@github.com:example/example-service.git"
+  }]
+}
+```
+
+A `repo_id` with more than one checkout is ambiguous as a `repo` argument; pass a `checkout_id` or
+absolute path instead, and `checkouts` still lists every checkout of that repo.
 
 ### Planning tools
 

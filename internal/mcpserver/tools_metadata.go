@@ -3,11 +3,28 @@ package mcpserver
 
 import (
 	"context"
+	"sort"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/skaphos/repokeeper/v2/internal/registry"
 )
 
 // --- get_repo_metadata ---
+
+// repoCheckoutEntry locates one local checkout of the repository whose
+// metadata get_repo_metadata returns. It is built from the machine-local
+// registry, never from the metadata file, so the file stays machine-agnostic
+// while a single call still both describes and locates the repo.
+type repoCheckoutEntry struct {
+	CheckoutID string `json:"checkout_id"`
+	Path       string `json:"path"`
+	// Status is the registry's stored path state: present, missing, or moved.
+	Status    string `json:"status"`
+	LastSeen  string `json:"last_seen,omitempty"`
+	RemoteURL string `json:"remote_url"`
+}
 
 func (s *MCPServer) handleGetRepoMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	repoArg, err := req.RequireString("repo")
@@ -26,11 +43,58 @@ func (s *MCPServer) handleGetRepoMetadata(ctx context.Context, req mcp.CallToolR
 		return newToolError(err), nil
 	}
 
-	if status.RepoMetadata == nil {
-		return newStructuredResult("metadata", nil)
+	// No metadata file is reported as metadata: null. An untyped nil keeps
+	// that explicit rather than relying on a typed nil pointer marshalling
+	// the same way.
+	var metadata any
+	if status.RepoMetadata != nil {
+		metadata = status.RepoMetadata
 	}
 
-	return newStructuredResult("metadata", status.RepoMetadata)
+	// checkouts is a supplemental sibling of the primary metadata payload, so
+	// the envelope stays a JSON object and existing readers of .metadata are
+	// unaffected.
+	envelope := newEnvelope("metadata", metadata)
+	envelope["checkouts"] = repoCheckouts(reg, *entry)
+	return newStructuredEnvelopeResult(envelope)
+}
+
+// repoCheckouts lists every registered checkout that shares resolved's
+// repo_id, sorted by path (then checkout_id) so the order does not depend on
+// registry file order. The result is never nil: an empty collection must
+// marshal as [], not null.
+//
+// An entry with a blank repo_id has no identity to group by; matching on ""
+// would sweep in every other identity-less entry, so it reports only itself.
+func repoCheckouts(reg *registry.Registry, resolved registry.Entry) []repoCheckoutEntry {
+	var matches []registry.Entry
+	switch {
+	case strings.TrimSpace(resolved.RepoID) == "":
+		matches = []registry.Entry{resolved}
+	case reg != nil:
+		matches = reg.FindEntriesByRepoID(resolved.RepoID)
+	}
+
+	checkouts := make([]repoCheckoutEntry, 0, len(matches))
+	for _, match := range matches {
+		checkouts = append(checkouts, repoCheckoutEntry{
+			// Always the effective ID resolveRepo accepts, so it round-trips.
+			CheckoutID: match.EffectiveCheckoutID(),
+			Path:       match.Path,
+			Status:     string(match.Status),
+			LastSeen:   observedTime(match.LastSeen),
+			// Redacted strips any credentials embedded in the remote URL, as
+			// list_repositories does.
+			RemoteURL: match.Redacted().RemoteURL,
+		})
+	}
+	sort.Slice(checkouts, func(i, j int) bool {
+		if checkouts[i].Path != checkouts[j].Path {
+			return checkouts[i].Path < checkouts[j].Path
+		}
+		return checkouts[i].CheckoutID < checkouts[j].CheckoutID
+	})
+	return checkouts
 }
 
 // --- get_authoritative_paths ---
