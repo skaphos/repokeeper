@@ -68,48 +68,89 @@ func runInstall(cmd *cobra.Command, _ []string) error {
 		return errors.New("no MCP-capable runtime detected; pass --claude, --codex, --opencode, or --grok explicitly")
 	}
 
+	if err := requireScopeSupport(runtimes, scope, explicit); err != nil {
+		return err
+	}
 	desired, err := desiredInstallEntry(override)
 	if err != nil {
 		return err
 	}
 
+	// Every runtime is attempted: a failure in one is reported and the rest
+	// still run, so runtimes are never left half-installed (ADR-0008, #405).
+	failed := false
 	for _, r := range runtimes {
-		path, err := r.ConfigPath(scope)
+		path, status, err := installRuntime(r, scope, desired)
+		if errors.Is(err, mcpinstall.ErrScopeUnsupported) {
+			// Auto-detected runtime without a config at this scope.
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, mcpinstall.ErrScopeUnsupported) {
-				if explicit {
-					return fmt.Errorf("%s does not support --scope %s", r.Name(), scope)
-				}
-				continue
-			}
+			failed = true
+			reportRuntimeFailure(cmd, r.Name(), path, err)
+			continue
+		}
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s at %s\n", status, r.Name(), path); err != nil {
 			return err
 		}
-		existing, present, err := r.ReadEntry(path)
-		if err != nil {
-			return err
-		}
-		switch {
-		case !present:
-			if err := r.WriteEntry(path, desired); err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "registered %s at %s\n", r.Name(), path); err != nil {
-				return err
-			}
-		case reflect.DeepEqual(existing, desired):
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "unchanged %s at %s\n", r.Name(), path); err != nil {
-				return err
-			}
-		default:
-			if err := r.WriteEntry(path, desired); err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "updated %s at %s\n", r.Name(), path); err != nil {
-				return err
-			}
+	}
+	if failed {
+		raiseExitCode(cmd, 1)
+	}
+	return nil
+}
+
+// installRuntime registers desired in r's config at scope. It returns the
+// config path (empty if it could not be resolved) and the outcome:
+// registered, updated or unchanged.
+func installRuntime(r mcpinstall.Runtime, scope mcpinstall.Scope, desired mcpinstall.Entry) (path, status string, err error) {
+	path, err = r.ConfigPath(scope)
+	if err != nil {
+		return "", "", err
+	}
+	existing, present, err := r.ReadEntry(path)
+	if err != nil {
+		return path, "", err
+	}
+	if present && reflect.DeepEqual(existing, desired) {
+		return path, "unchanged", nil
+	}
+	if err := r.WriteEntry(path, desired); err != nil {
+		return path, "", err
+	}
+	if present {
+		return path, "updated", nil
+	}
+	return path, "registered", nil
+}
+
+// requireScopeSupport rejects an explicitly selected runtime that has no
+// config at scope. It runs before any runtime is touched, so a usage error
+// never leaves the other selected runtimes changed. Auto-detected runtimes
+// without the scope are skipped by the caller instead.
+func requireScopeSupport(runtimes []mcpinstall.Runtime, scope mcpinstall.Scope, explicit bool) error {
+	if !explicit {
+		return nil
+	}
+	for _, r := range runtimes {
+		if _, err := r.ConfigPath(scope); errors.Is(err, mcpinstall.ErrScopeUnsupported) {
+			return fmt.Errorf("%s does not support --scope %s", r.Name(), scope)
 		}
 	}
 	return nil
+}
+
+// reportRuntimeFailure prints one runtime's failure to stderr. It is not
+// silenced by --quiet: the exit code alone would not say which runtime
+// failed or why.
+func reportRuntimeFailure(cmd *cobra.Command, name, path string, err error) {
+	where := ""
+	if path != "" {
+		where = " at " + path
+	}
+	if _, writeErr := fmt.Fprintf(cmd.ErrOrStderr(), "failed %s%s: %v\n", name, where, err); writeErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "repokeeper: failed %s%s: %v\n", name, where, err)
+	}
 }
 
 func parseInstallScope(s string) (mcpinstall.Scope, error) {
