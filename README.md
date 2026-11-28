@@ -306,6 +306,8 @@ exclude:
   - "**/node_modules/**"
   - "**/.terraform/**"
   - "**/vendor/**"
+ignored_paths:
+  - "/home/me/work/archive/old-service"
 registry:
   updated_at: "2026-02-14T10:00:00Z"
   repos: []
@@ -315,6 +317,29 @@ defaults:
 ```
 
 The default scan/display root is inferred from the directory containing the active config file.
+
+### Ignored paths
+
+`ignored_paths` lists repositories that `scan` (and `init`'s initial scan) must never add to the registry; any existing registry entry at an ignored path is dropped on the next scan. `repokeeper delete --tracking-only` appends to this list for you.
+
+Each entry is the exact path of a repository directory, compared after path cleaning against the absolute path discovery reports. Entries are not globs and are not matched against parent or child directories, so `vendor` or `node_modules/*` will not work there. To skip whole directory trees by pattern, use `exclude`, whose defaults already cover `**/node_modules/**`, `**/vendor/**`, `**/.terraform/**`, and `**/dist/**`.
+
+Set it when you create the config with `--ignored-paths`:
+
+```bash
+# Relative entries resolve against the workspace root (the directory containing the config)
+repokeeper init --ignored-paths archive/old-service,/srv/mirrors/linux
+```
+
+`init` trims whitespace around each comma-separated entry, drops empty entries and exact duplicates, and rejects entries containing `*`. It writes each entry as the absolute path that scan reports for that repository. If the workspace root is itself a symlink, entries under it are written under the link's target, because that is the directory scan walks. Entries that differ only in letter case are both kept, because scan compares paths case-sensitively. For example:
+
+```yaml
+ignored_paths:
+  - /home/me/work/archive/old-service
+  - /srv/mirrors/linux
+```
+
+Without `--ignored-paths`, the generated `.repokeeper.yaml` still contains a commented `ignored_paths` example after `exclude`. Edit the file later to add more entries. Commands that rewrite the config drop that comment, but your entries remain.
 
 ## Safety
 

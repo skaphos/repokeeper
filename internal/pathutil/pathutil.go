@@ -42,6 +42,27 @@ func CanonicalNormalize(p string) string {
 	return key
 }
 
+// WalkRootPath returns the directory discovery actually walks for an absolute
+// scan root, and therefore the prefix of every repository path it reports.
+//
+// Only a root whose final component is itself a symlink is resolved (fully,
+// via filepath.EvalSymlinks): filepath.WalkDir lstats the root and would not
+// descend into a symlinked directory otherwise. A root that merely has a
+// symlinked ancestor (e.g. macOS /var -> /private/var) is returned unchanged so
+// reported paths keep the caller's path form. If resolution fails the root is
+// returned as given.
+func WalkRootPath(root string) string {
+	fi, err := os.Lstat(root)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return root
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return root
+	}
+	return resolved
+}
+
 // WriteFileAtomic writes data to path durably and atomically. It creates a
 // temporary file in the same directory, writes and fsyncs it, then renames it
 // over the destination so a concurrent reader or a crash mid-write never

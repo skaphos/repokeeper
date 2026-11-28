@@ -14,6 +14,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/skaphos/repokeeper/v2/internal/model"
+	"github.com/skaphos/repokeeper/v2/internal/pathutil"
 	"github.com/skaphos/repokeeper/v2/internal/vcs"
 )
 
@@ -156,11 +157,9 @@ func walkRoot(ctx context.Context, root string, opts Options, visited map[string
 	// must not rewrite every returned path. Only when the root's final component
 	// is itself a symlink do we walk the resolved target, because WalkDir lstats
 	// the root and would otherwise treat a symlinked directory as a
-	// non-directory and never descend into it.
-	walkTarget := root
-	if fi, err := os.Lstat(root); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		walkTarget = realRoot
-	}
+	// non-directory and never descend into it. pathutil.WalkRootPath is shared
+	// with config.ParseIgnoredPaths so ignored paths use the same prefix.
+	walkTarget := pathutil.WalkRootPath(root)
 	return filepath.WalkDir(walkTarget, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
