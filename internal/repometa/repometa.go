@@ -348,6 +348,70 @@ func fileExists(path string) (bool, error) {
 	return true, nil
 }
 
+// RepoIDResolver reports whether repoID names a repository known to the
+// caller's registry. It is a plain function so that repometa stays free of any
+// dependency on the registry or engine packages; callers adapt whatever lookup
+// they already have.
+type RepoIDResolver func(repoID string) bool
+
+// Warning is a non-fatal validation finding. Unlike a validation error it does
+// not make the metadata unloadable or unsavable; it flags content that is
+// structurally valid but probably not what the author intended.
+type Warning struct {
+	// Field names the metadata field the warning concerns, in YAML form.
+	Field string
+	// Message describes the finding.
+	Message string
+}
+
+func (w Warning) String() string {
+	return w.Field + ": " + w.Message
+}
+
+// Validate checks metadata exactly as Save would, after applying the same
+// canonicalization, and returns the first structural error. When resolve is
+// non-nil it also checks every related_repos repo_id against it and returns a
+// warning for each distinct ID that does not resolve. A nil resolve means no
+// registry is available and the cross-reference check is skipped entirely.
+//
+// Unresolved related repos are warnings rather than errors because the related
+// repository may simply not be cloned on this machine. Warnings are returned
+// even when err is non-nil so a caller can report every finding at once.
+func Validate(metadata *model.RepoMetadata, resolve RepoIDResolver) ([]Warning, error) {
+	if metadata == nil {
+		return nil, validate(nil)
+	}
+	canonical := canonicalize(*metadata)
+	return relatedRepoWarnings(canonical.RelatedRepos, resolve), validate(&canonical)
+}
+
+// relatedRepoWarnings expects related to be normalized (trimmed and sorted), so
+// the warnings come out in a stable order and repeated IDs, which normalize
+// keeps adjacent, are reported once.
+func relatedRepoWarnings(related []model.RepoMetadataRelatedRepo, resolve RepoIDResolver) []Warning {
+	if resolve == nil {
+		return nil
+	}
+	var warnings []Warning
+	previous := ""
+	for _, item := range related {
+		// An empty repo_id is a structural error reported by validate; a
+		// warning on top of it would only be noise.
+		if item.RepoID == "" || item.RepoID == previous {
+			continue
+		}
+		previous = item.RepoID
+		if resolve(item.RepoID) {
+			continue
+		}
+		warnings = append(warnings, Warning{
+			Field:   "related_repos",
+			Message: fmt.Sprintf("repo_id %q is not in the local registry", item.RepoID),
+		})
+	}
+	return warnings
+}
+
 func validate(metadata *model.RepoMetadata) error {
 	if metadata == nil {
 		return fmt.Errorf("repo metadata is required")

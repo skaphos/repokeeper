@@ -199,6 +199,8 @@ Behavior:
 * Reads existing repo-local metadata from `.repokeeper-repo.yaml` or `repokeeper.yaml` when present.
 * Asks the user for generic metadata such as `name`, `repo_id`, `labels`, `entrypoints`, `paths`, `provides`, and `related_repos`.
 * Prints a preview to stdout on every run.
+* After the preview, validates the proposal as a write would; an invalid proposal fails before any write confirmation.
+* Warns on stderr (suppressed by `--quiet`) for each `related_repos[].repo_id` that has no registry entry, matched exactly as `get_related_repositories` matches it. The warning never blocks `--write` and does not raise the exit code, because the related repository may simply not be cloned on this machine.
 * Writes only when `--write` is passed.
 * Prompts before writing unless `--yes` is passed.
 * `--promote-local-labels` seeds shared `repo_metadata.labels` from machine-local registry labels without overwriting existing shared keys.
@@ -217,7 +219,7 @@ Behavior:
 
 * Filters tracked repos with `--selector` (shared labels) and `--local-selector` (machine-local labels).
 * Requires `--promote-local-labels`.
-* Prints a preview for every selected repo.
+* Prints a preview for every selected repo, followed by the same validation and `related_repos` warnings as `repokeeper index <selector>`, each warning prefixed with its repo ID.
 * Writes only when `--write` is passed.
 * Prompts once before writing unless `--yes` is passed.
 

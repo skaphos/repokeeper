@@ -3,12 +3,15 @@ package repokeeper
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/skaphos/repokeeper/v2/internal/config"
 	"github.com/skaphos/repokeeper/v2/internal/model"
 	"github.com/skaphos/repokeeper/v2/internal/registry"
 	"github.com/skaphos/repokeeper/v2/internal/repometa"
@@ -341,5 +344,227 @@ func TestWriteMetadataPreviewDiffsUnparseableExisting(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected diff of unparseable existing file to contain %q, got:\n%s", want, got)
 		}
+	}
+}
+
+func TestRegistryRepoIDResolver(t *testing.T) {
+	t.Parallel()
+	if registryRepoIDResolver(nil) != nil {
+		t.Fatal("expected a nil registry to yield a nil resolver so the check is skipped")
+	}
+	resolve := registryRepoIDResolver(&registry.Registry{Entries: []registry.Entry{
+		{RepoID: "github.com/org/present", Status: registry.StatusPresent},
+		{RepoID: "github.com/org/gone", Status: registry.StatusMissing},
+	}})
+	for id, want := range map[string]bool{
+		"github.com/org/present": true,
+		"github.com/org/gone":    true, // a missing checkout is still a known repo
+		"github.com/Org/present": false,
+		"github.com/org/absent":  false,
+	} {
+		if got := resolve(id); got != want {
+			t.Fatalf("resolve(%q) = %v, want %v", id, got, want)
+		}
+	}
+}
+
+const (
+	indexFixtureRepoID  = "github.com/org/repo-index"
+	indexKnownRelated   = "github.com/org/known"
+	indexDanglingRelate = "github.com/org/typo"
+	indexDanglingNotice = `warning: related_repos: repo_id "github.com/org/typo" is not in the local registry`
+)
+
+// setupIndexRelatedReposFixture tracks a repo whose existing metadata lists one
+// related repo that is in the registry and one that is not.
+func setupIndexRelatedReposFixture(t *testing.T) (repoPath string, cleanup func()) {
+	t.Helper()
+	tmp := t.TempDir()
+	repoPath = filepath.Join(tmp, "repo-index")
+	if err := os.MkdirAll(repoPath, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	if _, err := repometa.Save(repoPath, &model.RepoMetadata{
+		Name:   "Repo Index",
+		RepoID: indexFixtureRepoID,
+		RelatedRepos: []model.RepoMetadataRelatedRepo{
+			{RepoID: indexKnownRelated, Relationship: "depends-on"},
+			{RepoID: indexDanglingRelate, Relationship: "documents"},
+		},
+	}, false); err != nil {
+		t.Fatalf("seed repo metadata: %v", err)
+	}
+	cfgPath := filepath.Join(tmp, ".repokeeper.yaml")
+	cfg := config.DefaultConfig()
+	cfg.Registry = &registry.Registry{Entries: []registry.Entry{
+		{RepoID: indexFixtureRepoID, Path: repoPath, Status: registry.StatusPresent, LastSeen: time.Now(), Labels: map[string]string{"team": "platform"}},
+		{RepoID: indexKnownRelated, Path: filepath.Join(tmp, "known"), Status: registry.StatusMissing, LastSeen: time.Now()},
+	}}
+	if err := config.Save(&cfg, cfgPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	cfgCleanup := withTestConfig(t, cfgPath)
+	yesCleanup := withAssumeYes(t, true)
+	return repoPath, func() {
+		yesCleanup()
+		cfgCleanup()
+	}
+}
+
+// runIndexForTest runs `index <repo>` with the given flags and returns stdout,
+// stderr, the run error and the resulting exit code. It holds the shared
+// command-state lock because it toggles the root --quiet flag.
+func runIndexForTest(t *testing.T, write, force, quiet bool, stdin string) (stdout, stderr string, exitCode int, err error) {
+	t.Helper()
+	commandTestStateMu.Lock()
+	defer commandTestStateMu.Unlock()
+
+	prevQuiet, _ := rootCmd.PersistentFlags().GetBool("quiet")
+	defer func() {
+		_ = rootCmd.PersistentFlags().Set("quiet", boolToFlag(prevQuiet))
+		_ = indexCmd.Flags().Set("write", "false")
+		_ = indexCmd.Flags().Set("force", "false")
+		indexCmd.SetOut(os.Stdout)
+		indexCmd.SetErr(os.Stderr)
+		indexCmd.SetIn(os.Stdin)
+	}()
+	_ = rootCmd.PersistentFlags().Set("quiet", boolToFlag(quiet))
+	_ = indexCmd.Flags().Set("write", boolToFlag(write))
+	_ = indexCmd.Flags().Set("force", boolToFlag(force))
+	// Another index test may leave this set; promoted labels would change the
+	// proposal away from the fixture's existing metadata.
+	_ = indexCmd.Flags().Set("promote-local-labels", "false")
+
+	out := &bytes.Buffer{}
+	errOut := &bytes.Buffer{}
+	indexCmd.SetOut(out)
+	indexCmd.SetErr(errOut)
+	indexCmd.SetIn(strings.NewReader(stdin))
+	state := runtimeStateFor(indexCmd)
+	state.exitCode = 0
+
+	err = indexCmd.RunE(indexCmd, []string{indexFixtureRepoID})
+	return out.String(), errOut.String(), state.exitCode, err
+}
+
+func TestIndexRunEPreviewWarnsOnDanglingRelatedRepo(t *testing.T) {
+	_, cleanup := setupIndexRelatedReposFixture(t)
+	defer cleanup()
+
+	stdout, stderr, exitCode, err := runIndexForTest(t, false, false, false, "")
+	if err != nil {
+		t.Fatalf("a dangling related repo must not fail the preview: %v", err)
+	}
+	if !strings.Contains(stderr, indexDanglingNotice) {
+		t.Fatalf("expected dangling repo_id warning on stderr, got %q", stderr)
+	}
+	if strings.Contains(stderr, indexKnownRelated) {
+		t.Fatalf("did not expect a warning for a related repo in the registry, got %q", stderr)
+	}
+	if strings.Contains(stdout, "warning:") {
+		t.Fatalf("warnings must not reach stdout, got %q", stdout)
+	}
+	if !strings.Contains(stdout, "# Repo metadata unchanged") {
+		t.Fatalf("expected the preview on stdout, got %q", stdout)
+	}
+	if exitCode != 0 {
+		t.Fatalf("expected a dangling related repo not to raise the exit code, got %d", exitCode)
+	}
+}
+
+func TestIndexRunEWriteDoesNotBlockOnDanglingRelatedRepo(t *testing.T) {
+	repoPath, cleanup := setupIndexRelatedReposFixture(t)
+	defer cleanup()
+
+	stdout, stderr, exitCode, err := runIndexForTest(t, true, true, false, "")
+	if err != nil {
+		t.Fatalf("a dangling related repo must not block --write: %v", err)
+	}
+	if !strings.Contains(stderr, indexDanglingNotice) {
+		t.Fatalf("expected dangling repo_id warning on stderr, got %q", stderr)
+	}
+	if !strings.Contains(stdout, "wrote repo metadata for "+indexFixtureRepoID) {
+		t.Fatalf("expected write confirmation on stdout, got %q", stdout)
+	}
+	if exitCode != 0 {
+		t.Fatalf("expected a successful write to exit 0, got %d", exitCode)
+	}
+	_, written, err := repometa.Load(repoPath)
+	if err != nil {
+		t.Fatalf("load written metadata: %v", err)
+	}
+	if len(written.RelatedRepos) != 2 {
+		t.Fatalf("expected the dangling related repo to be kept, got %#v", written.RelatedRepos)
+	}
+}
+
+func TestIndexRunEQuietSuppressesRelatedRepoWarnings(t *testing.T) {
+	_, cleanup := setupIndexRelatedReposFixture(t)
+	defer cleanup()
+
+	_, stderr, _, err := runIndexForTest(t, false, false, true, "")
+	if err != nil {
+		t.Fatalf("quiet preview failed: %v", err)
+	}
+	if strings.Contains(stderr, "warning:") {
+		t.Fatalf("expected --quiet to suppress warnings, got %q", stderr)
+	}
+}
+
+func TestIndexRunERejectsInvalidProposalBeforeConfirming(t *testing.T) {
+	_, cleanup := setupIndexRelatedReposFixture(t)
+	defer cleanup()
+	yesCleanup := withAssumeYes(t, false)
+	defer yesCleanup()
+
+	// Accept every default except entrypoints, which escape the repo root; the
+	// trailing "y" would confirm the write if validation let it get that far.
+	stdin := "\n\n\nreadme=../README.md\n\n\n\n\ny\n"
+	stdout, stderr, _, err := runIndexForTest(t, true, true, false, stdin)
+	if err == nil || !strings.Contains(err.Error(), "invalid repo metadata proposal") || !strings.Contains(err.Error(), "must stay within the repository root") {
+		t.Fatalf("expected the invalid proposal to be rejected, got %v", err)
+	}
+	if !strings.Contains(stdout, "# Repo metadata diff") {
+		t.Fatalf("expected the preview to be shown before the error, got %q", stdout)
+	}
+	if strings.Contains(stderr, "Write repo metadata") {
+		t.Fatalf("expected no write confirmation prompt for an invalid proposal, got %q", stderr)
+	}
+}
+
+func TestIndexReposRunELabelsRelatedRepoWarningsByRepo(t *testing.T) {
+	_, cleanup := setupIndexRelatedReposFixture(t)
+	defer cleanup()
+
+	commandTestStateMu.Lock()
+	defer commandTestStateMu.Unlock()
+	prevPromote, _ := indexReposCmd.Flags().GetBool("promote-local-labels")
+	prevLocalSelector, _ := indexReposCmd.Flags().GetString("local-selector")
+	prevCtx := indexReposCmd.Context()
+	defer func() {
+		_ = indexReposCmd.Flags().Set("promote-local-labels", boolToFlag(prevPromote))
+		_ = indexReposCmd.Flags().Set("local-selector", prevLocalSelector)
+		indexReposCmd.SetOut(os.Stdout)
+		indexReposCmd.SetErr(os.Stderr)
+		indexReposCmd.SetContext(prevCtx)
+	}()
+	out := &bytes.Buffer{}
+	errOut := &bytes.Buffer{}
+	indexReposCmd.SetOut(out)
+	indexReposCmd.SetErr(errOut)
+	indexReposCmd.SetContext(context.Background())
+	_ = indexReposCmd.Flags().Set("write", "false")
+	_ = indexReposCmd.Flags().Set("promote-local-labels", "true")
+	_ = indexReposCmd.Flags().Set("local-selector", "team=platform")
+
+	if err := indexReposCmd.RunE(indexReposCmd, nil); err != nil {
+		t.Fatalf("bulk index preview failed: %v", err)
+	}
+	want := `warning: ` + indexFixtureRepoID + `: related_repos: repo_id "github.com/org/typo" is not in the local registry`
+	if !strings.Contains(errOut.String(), want) {
+		t.Fatalf("expected %q on stderr, got %q", want, errOut.String())
+	}
+	if strings.Contains(out.String(), "warning:") {
+		t.Fatalf("warnings must not reach stdout, got %q", out.String())
 	}
 }
