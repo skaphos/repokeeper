@@ -20,8 +20,13 @@ var actionReferencePattern = regexp.MustCompile(`uses:\s+[^\s@]+@([0-9a-f]{40})(
 
 var _ = Describe("Compatibility workflow contracts", func() {
 	It("pins runners, actions, permissions, and timeouts in every workflow", func() {
-		for _, name := range []string{"ci.yml", "qualification.yml", "release.yml", "release-please.yml"} {
-			path := filepath.Join(moduleRoot, ".github", "workflows", name)
+		// Every workflow file, not a fixed list, so a new workflow can't skip
+		// these rules by not being named here.
+		paths, err := filepath.Glob(filepath.Join(moduleRoot, ".github", "workflows", "*.yml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(paths).NotTo(BeEmpty())
+		for _, path := range paths {
+			name := filepath.Base(path)
 			data, err := os.ReadFile(path)
 			Expect(err).NotTo(HaveOccurred())
 			text := string(data)
@@ -166,6 +171,32 @@ var _ = Describe("Compatibility workflow contracts", func() {
 			Expect(cask).NotTo(HaveKey("hooks"))
 		}
 		Expect(string(config)).NotTo(ContainSubstring("com.apple.quarantine"))
+	})
+
+	It("publishes to the MCP registry only through the shared script", func() {
+		// The release workflow and the publish-only retry must stamp, install
+		// and log in identically, so both delegate to scripts/mcp-registry.sh
+		// and neither carries its own copy of the publisher pin or login.
+		script, err := os.ReadFile(filepath.Join(moduleRoot, "scripts", "mcp-registry.sh"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(script)).To(ContainSubstring("cmd/publisher@v"), "the script pins mcp-publisher")
+		for _, name := range []string{"release.yml", "mcp-registry.yml"} {
+			data, err := os.ReadFile(filepath.Join(moduleRoot, ".github", "workflows", name))
+			Expect(err).NotTo(HaveOccurred())
+			text := string(data)
+			for _, subcommand := range []string{"install", "stamp", "publish", "verify"} {
+				Expect(text).To(ContainSubstring("scripts/mcp-registry.sh "+subcommand), "%s must use the script to %s", name, subcommand)
+			}
+			Expect(text).NotTo(ContainSubstring("go install github.com/modelcontextprotocol"), "%s pins mcp-publisher itself", name)
+			Expect(text).NotTo(ContainSubstring("mcp-publisher login"), "%s logs in itself", name)
+			Expect(text).To(ContainSubstring("MCP_REGISTRY_KEY: ${{ secrets.MCP_REGISTRY_KEY }}"), "%s passes the key through env", name)
+		}
+
+		retry, err := os.ReadFile(filepath.Join(moduleRoot, ".github", "workflows", "mcp-registry.yml"))
+		Expect(err).NotTo(HaveOccurred())
+		// The dispatch input is untrusted: it may only reach a shell through env.
+		Expect(strings.Count(string(retry), "${{ inputs.tag }}")).To(Equal(1))
+		Expect(string(retry)).To(ContainSubstring("TAG: ${{ inputs.tag }}"))
 	})
 
 	It("labels the published image with the MCP server name the registry verifies", func() {

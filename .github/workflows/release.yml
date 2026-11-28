@@ -307,50 +307,20 @@ jobs:
       # unit: DECISIONS/0001 records it as the least settled channel, where a
       # break is a smaller emergency than a broken cask. It is therefore
       # reported-on-failure rather than release-failing, and retryable without
-      # cutting a new release.
+      # cutting a new release through the MCP Registry workflow
+      # (mcp-registry.yml). Both workflows run scripts/mcp-registry.sh, so the
+      # stamp, the pinned publisher and the login stay identical.
       - name: Stamp the release version into server.json
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          tmp="$(mktemp)"
-
-          # Fail loudly on a server.json with no packages rather than stamping
-          # around it. `.packages[].version = $v` is unsafe two ways: a missing
-          # key makes jq abort mid-write, and an empty array succeeds while
-          # silently leaving every package version unstamped -- publishing an
-          # entry whose package points at a tag that was never built.
-          jq --exit-status --arg v "$version" '
-            if ((.packages // []) | length) == 0 then
-              error("server.json declares no packages; refusing to stamp an entry MCP clients cannot run")
-            else
-              .version = $v | .packages |= map(.version = $v)
-            end
-          ' server.json > "$tmp"
-
-          # Only replace the checked-in file once a complete document exists.
-          [ -s "$tmp" ] || { echo "::error title=MCP registry::stamping produced an empty server.json"; exit 1; }
-          mv "$tmp" server.json
-          echo "server.json stamped to ${version}"
+        run: scripts/mcp-registry.sh stamp server.json "${TAG#v}"
 
       - name: Install mcp-publisher
         id: mcp_publisher_install
         continue-on-error: true
         run: |
           set -euo pipefail
-          # Pinned deliberately: @latest would make releases non-reproducible
-          # and could break a release when upstream changes. Bump on purpose.
-          #
-          # The package is cmd/publisher, not cmd/mcp-publisher. The binary
-          # names itself mcp-publisher in its own usage text and upstream ships
-          # it under that name, but the import path never carried the prefix:
-          # every release through v2.0.2 failed here with "does not contain
-          # package" and, because this step is continue-on-error, published
-          # nothing to the registry. Install from the real path and rename so
-          # the publish step's mcp-publisher invocations stay as documented.
-          GOBIN="${RUNNER_TEMP}/mcp-publisher" go install github.com/modelcontextprotocol/registry/cmd/publisher@v1.8.21
-          mv "${RUNNER_TEMP}/mcp-publisher/publisher" "${RUNNER_TEMP}/mcp-publisher/mcp-publisher"
+          scripts/mcp-registry.sh install "${RUNNER_TEMP}/mcp-publisher"
           echo "${RUNNER_TEMP}/mcp-publisher" >> "${GITHUB_PATH}"
 
       - name: Publish to the MCP registry
@@ -358,14 +328,7 @@ jobs:
         continue-on-error: true
         env:
           MCP_REGISTRY_KEY: ${{ secrets.MCP_REGISTRY_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${MCP_REGISTRY_KEY}" ]; then
-            echo "::warning title=MCP registry::MCP_REGISTRY_KEY is not set; skipping registry publish."
-            exit 1
-          fi
-          mcp-publisher login dns --domain skaphos.io --private-key "${MCP_REGISTRY_KEY}"
-          mcp-publisher publish
+        run: scripts/mcp-registry.sh publish server.json
 
       - name: Report MCP registry outcome
         if: always()
@@ -374,7 +337,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if [ "${PUBLISH_OUTCOME}" != "success" ]; then
-            echo "::warning title=MCP registry::Publishing io.skaphos/repokeeper failed. The rest of the release is valid and complete; re-run this step to retry without cutting a new release. Check the skaphos.io TXT record (v=MCPv1; k=ed25519) and the MCP_REGISTRY_KEY secret -- both fail quietly."
+            echo "::warning title=MCP registry::Publishing io.skaphos/repokeeper failed. The rest of the release is valid and complete. Retry without cutting a new release by running the MCP Registry workflow with tag ${TAG}: gh workflow run mcp-registry.yml -f tag=${TAG}. Check the skaphos.io TXT record (v=MCPv1; k=ed25519) and the MCP_REGISTRY_KEY secret (hex Ed25519 seed) -- both fail quietly."
           else
             echo "MCP registry entry published for ${TAG}."
           fi
@@ -537,22 +500,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          api="https://registry.modelcontextprotocol.io/v0/servers?search=io.skaphos/repokeeper"
-
-          for attempt in 1 2 3; do
-            body="$(curl --silent --fail "$api" || true)"
-            if echo "$body" | jq -e --arg v "$version" \
-              '.servers[]? | select(.version == $v)' >/dev/null 2>&1; then
-              echo "Registry serves ${version}."
-              exit 0
-            fi
-            echo "Attempt ${attempt}: registry does not yet serve ${version}; retrying."
-            sleep $((attempt * 20))
-          done
-
-          echo "::warning title=MCP registry::io.skaphos/repokeeper is not serving ${version}. The rest of the release is valid; re-run the publish step to retry. Check the skaphos.io TXT record and MCP_REGISTRY_KEY."
-          exit 1
+          if ! scripts/mcp-registry.sh verify server.json "${TAG#v}"; then
+            echo "::warning title=MCP registry::io.skaphos/repokeeper is not serving ${TAG#v}. The rest of the release is valid; retry with: gh workflow run mcp-registry.yml -f tag=${TAG}. Check the skaphos.io TXT record and MCP_REGISTRY_KEY."
+            exit 1
+          fi
 
       - name: Channel summary
         if: always()

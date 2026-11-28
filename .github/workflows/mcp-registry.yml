@@ -1,0 +1,84 @@
+name: MCP Registry
+
+# Publish-only retry for the MCP registry channel. The release workflow
+# publishes to the registry as its last, non-fatal step (DECISIONS/0001); when
+# that step fails, run this with the release tag instead of cutting a new
+# release:
+#
+#   gh workflow run mcp-registry.yml -f tag=v2.1.1
+#
+# It publishes the server.json from that tag, but runs this branch's
+# scripts/mcp-registry.sh, so it also works for tags cut before the script
+# existed. Publishing a version the registry already serves is a no-op.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, for example v2.1.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to the MCP registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # The tag arrives through env and is checked before any use, so a crafted
+      # input can't inject shell or name something other than a release.
+      - name: Resolve the release
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error title=MCP registry::tag must look like v1.2.3, got: $TAG"
+            exit 1
+          fi
+          # Only publish a version that was actually released.
+          gh release view "$TAG" --json tagName >/dev/null
+          git fetch --no-tags --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git show "refs/tags/$TAG:server.json" > "${RUNNER_TEMP}/server.json"
+          {
+            echo "SERVER_JSON=${RUNNER_TEMP}/server.json"
+            echo "VERSION=${TAG#v}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Install mcp-publisher
+        run: |
+          set -euo pipefail
+          scripts/mcp-registry.sh install "${RUNNER_TEMP}/mcp-publisher"
+          echo "${RUNNER_TEMP}/mcp-publisher" >> "${GITHUB_PATH}"
+
+      - name: Stamp the release version into server.json
+        run: scripts/mcp-registry.sh stamp "$SERVER_JSON" "$VERSION"
+
+      - name: Publish to the MCP registry
+        env:
+          MCP_REGISTRY_KEY: ${{ secrets.MCP_REGISTRY_KEY }}
+        run: |
+          set -euo pipefail
+          if scripts/mcp-registry.sh is-published "$SERVER_JSON" "$VERSION"; then
+            echo "The registry already serves ${VERSION}; nothing to publish."
+            exit 0
+          fi
+          scripts/mcp-registry.sh publish "$SERVER_JSON"
+
+      - name: Verify the registry serves the version
+        run: scripts/mcp-registry.sh verify "$SERVER_JSON" "$VERSION"
