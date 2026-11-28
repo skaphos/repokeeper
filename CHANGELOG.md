@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.1.0](https://github.com/skaphos/repokeeper/compare/v2.0.2...v2.1.0) (2026-11-28)
+
+
+### Features
+
+* **init:** add --ignored-paths and document ignoredPaths ([#409](https://github.com/skaphos/repokeeper/issues/409)) ([35c3227](https://github.com/skaphos/repokeeper/commit/35c32272d76da7a43ab86815babdf3971d7e680b))
+* **mcp:** include registry checkouts in get_repo_metadata ([#411](https://github.com/skaphos/repokeeper/issues/411)) ([b05e6cb](https://github.com/skaphos/repokeeper/commit/b05e6cbf05d08927c2565b84e361398c2320cf62))
+* **repometa:** warn on related_repos IDs missing from the registry ([#410](https://github.com/skaphos/repokeeper/issues/410)) ([b4d5c1b](https://github.com/skaphos/repokeeper/commit/b4d5c1b5e0a2668e28f0a733e57cc4fd3d943b24))
+
+
+### Bug Fixes
+
+* **config:** assign checkout IDs to a registry embedded in the config ([#412](https://github.com/skaphos/repokeeper/issues/412)) ([f55836b](https://github.com/skaphos/repokeeper/commit/f55836b9d9385ed04ef298f4c1e1c8d4187e3b9b))
+* **deps:** bump Go to 1.27.4 and mcp-go to v1.6.0 to clear GO-2026-6859 and GO-2026-6911 ([ad1e877](https://github.com/skaphos/repokeeper/commit/ad1e8771bb56635d91280e4770f1bc39c4e3fa6c))
+* **install:** stop damaging runtime configs and attempt every runtime ([#408](https://github.com/skaphos/repokeeper/issues/408)) ([f611a40](https://github.com/skaphos/repokeeper/commit/f611a40e4e31c100fd4daf03aa68eb76d3ad13c8))
+* **release:** install mcp-publisher from its real package path ([ad1e877](https://github.com/skaphos/repokeeper/commit/ad1e8771bb56635d91280e4770f1bc39c4e3fa6c))
+
 ## [2.0.2](https://github.com/skaphos/repokeeper/compare/v2.0.1...v2.0.2) (2026-10-13)
 
 
