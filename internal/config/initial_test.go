@@ -4,7 +4,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -42,18 +41,89 @@ func TestParseIgnoredPaths(t *testing.T) {
 	}
 }
 
-func TestParseIgnoredPathsDuplicatesFoldCaseOnWindows(t *testing.T) {
+// Scan matches ignored paths case-sensitively (CleanNormalize) on every OS, so
+// dedupe must not fold case: on Windows folding "Repo,repo" would keep only
+// "Repo" and lose the spelling discovery reports for a directory named "repo".
+func TestParseIgnoredPathsKeepsCaseVariants(t *testing.T) {
 	root := t.TempDir()
-	got, err := ParseIgnoredPaths("Repo,repo", root)
+	got, err := ParseIgnoredPaths("Repo,repo,Repo", root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := 2
-	if runtime.GOOS == "windows" {
-		want = 1
+	want := []string{filepath.Join(root, "Repo"), filepath.Join(root, "repo")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ParseIgnoredPaths = %#v, want %#v", got, want)
 	}
-	if len(got) != want {
-		t.Fatalf("expected %d entries on %s, got %#v", want, runtime.GOOS, got)
+}
+
+// A relative root (init with a relative --config resolves the root to ".")
+// must still produce absolute entries, because discovery reports absolute
+// paths built from filepath.Abs of the scan root.
+func TestParseIgnoredPathsRelativeRootIsMadeAbsolute(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cwd, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseIgnoredPaths("old", ".")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{filepath.Join(cwd, "old")}
+	if !slices.Equal(got, want) || !filepath.IsAbs(got[0]) {
+		t.Fatalf("ParseIgnoredPaths = %#v, want %#v", got, want)
+	}
+}
+
+// symlinkedRoot returns (link, real) where link is a symlink to the real
+// directory, skipping the test where symlinks cannot be created (for example
+// unprivileged Windows).
+func symlinkedRoot(t *testing.T) (string, string) {
+	t.Helper()
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return link, resolved
+}
+
+// When the root's final component is a symlink, discovery walks the resolved
+// target, so entries under the link must be written under the target.
+func TestParseIgnoredPathsSymlinkedRootUsesWalkedTarget(t *testing.T) {
+	link, resolved := symlinkedRoot(t)
+	outside := filepath.Join(t.TempDir(), "other")
+	got, err := ParseIgnoredPaths("repo,"+filepath.Join(link, "abs-repo")+","+outside, link)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{filepath.Join(resolved, "repo"), filepath.Join(resolved, "abs-repo"), outside}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ParseIgnoredPaths = %#v, want %#v", got, want)
+	}
+}
+
+func TestSaveInitialExampleUsesWalkedRoot(t *testing.T) {
+	link, resolved := symlinkedRoot(t)
+	cfg := initialTestConfig()
+	cfgPath := filepath.Join(link, LocalConfigFilename)
+	if err := SaveInitial(&cfg, cfgPath); err != nil {
+		t.Fatalf("save initial: %v", err)
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "#     - "+filepath.Join(resolved, "archived-repo")+"\n") {
+		t.Fatalf("expected example under the walked root %q:\n%s", resolved, data)
 	}
 }
 

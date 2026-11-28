@@ -9,6 +9,49 @@ import (
 	"testing"
 )
 
+func TestWalkRootPath(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := WalkRootPath(real); got != real {
+		t.Fatalf("plain directory: got %q, want %q", got, real)
+	}
+	missing := filepath.Join(base, "missing")
+	if got := WalkRootPath(missing); got != missing {
+		t.Fatalf("missing path: got %q, want %q", got, missing)
+	}
+
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := WalkRootPath(link); got != resolved {
+		t.Fatalf("symlinked root: got %q, want %q", got, resolved)
+	}
+	// Only the final component is resolved: a child of a symlinked ancestor
+	// keeps the caller's path form.
+	child := filepath.Join(link, "child")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := WalkRootPath(child); got != child {
+		t.Fatalf("symlinked ancestor: got %q, want %q", got, child)
+	}
+	dangling := filepath.Join(base, "dangling")
+	if err := os.Symlink(filepath.Join(base, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if got := WalkRootPath(dangling); got != dangling {
+		t.Fatalf("dangling symlink: got %q, want %q", got, dangling)
+	}
+}
+
 func TestCleanNormalize(t *testing.T) {
 	tests := []struct {
 		name     string

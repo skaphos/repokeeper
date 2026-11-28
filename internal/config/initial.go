@@ -19,17 +19,32 @@ const (
 // ParseIgnoredPaths turns a comma-separated list of repository paths into
 // ignored_paths entries.
 //
-// Scan compares ignored_paths entries for exact equality with the cleaned path
-// of each discovered repository, and discovery reports absolute paths. Entries
-// are therefore stored absolute and cleaned: relative entries resolve against
-// root (the workspace root that init scans), and ".." segments are collapsed.
-// Whitespace around entries is trimmed, empty entries are dropped, and
-// duplicates (case-insensitive on Windows, matching how ignored paths are keyed
-// elsewhere) are removed, keeping the first spelling and the input order.
+// Scan compares ignored_paths entries for exact, case-sensitive equality
+// (pathutil.CleanNormalize) with the path discovery reports for each
+// repository, so entries are written in that exact form:
+//   - root (the workspace root init scans, possibly relative such as "." for a
+//     relative --config) is made absolute and then mapped to the directory
+//     discovery really walks (pathutil.WalkRootPath), which differs only when
+//     root's final component is a symlink;
+//   - relative entries resolve against that walked root, and absolute entries
+//     under the unresolved root are rebased onto it;
+//   - ".." segments are collapsed.
+//
+// Whitespace around entries is trimmed and empty entries are dropped.
+// Duplicates are removed with the same CleanNormalize key scan uses, keeping
+// input order; case variants are deliberately kept, because folding them
+// could drop the one spelling that matches discovery on Windows. Import's
+// case-folded lookups (pathutil.CanonicalNormalize) match either spelling.
 //
 // Entries containing "*" are rejected: ignored_paths has no glob support, so a
 // pattern would silently never match. Glob patterns belong in exclude.
 func ParseIgnoredPaths(raw, root string) ([]string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root %q: %w", root, err)
+	}
+	walkRoot := pathutil.WalkRootPath(absRoot)
+
 	var out []string
 	seen := make(map[string]struct{})
 	for _, part := range strings.Split(raw, ",") {
@@ -40,11 +55,8 @@ func ParseIgnoredPaths(raw, root string) ([]string, error) {
 		if strings.Contains(entry, "*") {
 			return nil, fmt.Errorf("ignored path %q looks like a glob: ignored_paths matches exact repository paths; use exclude for glob patterns", entry)
 		}
-		if !filepath.IsAbs(entry) {
-			entry = filepath.Join(root, entry)
-		}
-		entry = filepath.Clean(entry)
-		key := pathutil.CanonicalNormalize(entry)
+		entry = discoveryPath(entry, absRoot, walkRoot)
+		key := pathutil.CleanNormalize(entry)
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -54,6 +66,20 @@ func ParseIgnoredPaths(raw, root string) ([]string, error) {
 	return out, nil
 }
 
+// discoveryPath returns entry in the form discovery reports for a repository
+// at that location when scanning absRoot, whose walked directory is walkRoot.
+// Absolute entries outside absRoot are only cleaned.
+func discoveryPath(entry, absRoot, walkRoot string) string {
+	if !filepath.IsAbs(entry) {
+		return filepath.Join(walkRoot, entry)
+	}
+	entry = filepath.Clean(entry)
+	if rel, err := filepath.Rel(absRoot, entry); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.Join(walkRoot, rel)
+	}
+	return entry
+}
+
 // SaveInitial writes cfg like Save, and also annotates the document with a
 // commented guide to ignored_paths so first-time users can discover it.
 //
@@ -61,7 +87,12 @@ func ParseIgnoredPaths(raw, root string) ([]string, error) {
 // the output of Save does. Later Save calls re-serialize the config and drop
 // the comment; it is a first-run hint, not persistent content.
 func SaveInitial(cfg *Config, path string) error {
+	// The commented example uses the same absolute, walked root form as
+	// ParseIgnoredPaths so copying it produces an entry scan can match.
 	root := ConfigRoot(path)
+	if abs, err := filepath.Abs(root); err == nil {
+		root = pathutil.WalkRootPath(abs)
+	}
 	return save(cfg, path, func(data []byte) ([]byte, error) {
 		return annotateIgnoredPaths(data, root)
 	})
