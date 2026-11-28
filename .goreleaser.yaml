@@ -147,6 +147,9 @@ dockers_v2:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.licenses: "MIT"
+      # The MCP registry accepts an OCI package only when the image claims
+      # the server: this must equal "name" in server.json.
+      io.modelcontextprotocol.server.name: "io.skaphos/repokeeper"
 
 changelog:
   disable: true

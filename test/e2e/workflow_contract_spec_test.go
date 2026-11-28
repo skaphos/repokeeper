@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -165,6 +166,54 @@ var _ = Describe("Compatibility workflow contracts", func() {
 			Expect(cask).NotTo(HaveKey("hooks"))
 		}
 		Expect(string(config)).NotTo(ContainSubstring("com.apple.quarantine"))
+	})
+
+	It("labels the published image with the MCP server name the registry verifies", func() {
+		serverJSON, err := os.ReadFile(filepath.Join(moduleRoot, "server.json"))
+		Expect(err).NotTo(HaveOccurred())
+		var server struct {
+			Name     string `json:"name"`
+			Packages []struct {
+				RegistryType string `json:"registryType"`
+				Identifier   string `json:"identifier"`
+			} `json:"packages"`
+		}
+		Expect(json.Unmarshal(serverJSON, &server)).To(Succeed())
+		Expect(server.Name).NotTo(BeEmpty())
+
+		config, err := os.ReadFile(filepath.Join(moduleRoot, ".goreleaser.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		var goreleaserConfig struct {
+			Dockers []struct {
+				Images []string          `yaml:"images"`
+				Labels map[string]string `yaml:"labels"`
+			} `yaml:"dockers_v2"`
+		}
+		Expect(yaml.Unmarshal(config, &goreleaserConfig)).To(Succeed())
+
+		// Every OCI package server.json publishes must be an image GoReleaser
+		// builds, and that image must carry the server-name label; the
+		// registry rejects the publish otherwise.
+		var oci int
+		for _, pkg := range server.Packages {
+			if pkg.RegistryType != "oci" {
+				continue
+			}
+			oci++
+			found := false
+			for _, docker := range goreleaserConfig.Dockers {
+				for _, image := range docker.Images {
+					if image != pkg.Identifier {
+						continue
+					}
+					found = true
+					Expect(docker.Labels).To(HaveKeyWithValue("io.modelcontextprotocol.server.name", server.Name),
+						"image %s must declare the server.json name", image)
+				}
+			}
+			Expect(found).To(BeTrue(), "server.json package %s is not built by .goreleaser.yaml", pkg.Identifier)
+		}
+		Expect(oci).To(BeNumerically(">", 0), "server.json publishes no OCI package")
 	})
 
 	It("keeps tags as candidates without release-please publishing a GitHub release", func() {
