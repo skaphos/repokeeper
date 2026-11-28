@@ -129,11 +129,15 @@ func (a *grokAdapter) WriteEntry(path string, e Entry) error {
 	if servers == nil {
 		servers = map[string]any{}
 	}
-	servers[repokeeperKey] = grokServer{
+	mergeTOMLEntry(servers, map[string]any{
+		"command": e.Command,
+		"args":    nilIfEmpty(e.Args),
+		"enabled": e.Enabled,
+	}, grokServer{
 		Command: e.Command,
 		Args:    e.Args,
 		Enabled: e.Enabled,
-	}
+	})
 	doc["mcp_servers"] = servers
 	return writeTOMLDoc(path, doc, newConfigFileMode)
 }

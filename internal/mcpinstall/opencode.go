@@ -2,7 +2,6 @@
 package mcpinstall
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -99,36 +98,24 @@ func checkJsonc(path string) error {
 	return nil
 }
 
+// opencodeEntryPath is the location of RepoKeeper's entry in an OpenCode config.
+var opencodeEntryPath = []string{"mcp", repokeeperKey}
+
 func (a *opencodeAdapter) ReadEntry(path string) (Entry, bool, error) {
 	if err := checkJsonc(path); err != nil {
 		return Entry{}, false, err
 	}
-	doc, err := readJSONDoc(path)
+	doc, err := loadJSONDoc(path)
 	if err != nil {
 		return Entry{}, false, err
 	}
-	servers, err := opencodeServersMap(doc, path)
-	if err != nil {
+	m, ok, err := doc.lookup(opencodeEntryPath...)
+	if err != nil || !ok {
 		return Entry{}, false, err
-	}
-	if servers == nil {
-		return Entry{}, false, nil
-	}
-	raw, ok := servers[repokeeperKey]
-	if !ok {
-		return Entry{}, false, nil
-	}
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return Entry{}, false, fmt.Errorf("parse %q: mcp.%s is not a JSON object (got %T)", path, repokeeperKey, raw)
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return Entry{}, false, fmt.Errorf("parse %q: mcp.%s: %w", path, repokeeperKey, err)
 	}
 	var srv opencodeServer
-	if err := json.Unmarshal(b, &srv); err != nil {
-		return Entry{}, false, fmt.Errorf("parse %q: mcp.%s: %w", path, repokeeperKey, err)
+	if err := doc.decodeMember(m, strings.Join(opencodeEntryPath, "."), &srv); err != nil {
+		return Entry{}, false, err
 	}
 	if len(srv.Command) == 0 {
 		return Entry{}, false, fmt.Errorf("parse %q: mcp.%s.command is empty", path, repokeeperKey)
@@ -136,61 +123,39 @@ func (a *opencodeAdapter) ReadEntry(path string) (Entry, bool, error) {
 	return Entry{Command: srv.Command[0], Args: srv.Command[1:], Enabled: srv.Enabled}, true, nil
 }
 
+// WriteEntry registers e. Like the Claude adapter, it changes only the bytes
+// of our entry, and on an existing entry only type, command and enabled:
+// keys the user added (environment, timeout, ...) are kept.
 func (a *opencodeAdapter) WriteEntry(path string, e Entry) error {
 	if err := checkJsonc(path); err != nil {
 		return err
 	}
-	doc, err := readJSONDoc(path)
+	doc, err := loadJSONDoc(path)
 	if err != nil {
 		return err
-	}
-	servers, err := opencodeServersMap(doc, path)
-	if err != nil {
-		return err
-	}
-	if servers == nil {
-		servers = map[string]any{}
 	}
 	argv := append([]string{e.Command}, e.Args...)
-	servers[repokeeperKey] = opencodeServer{Type: "local", Command: argv, Enabled: e.Enabled}
-	doc["mcp"] = servers
-	return writeJSONDoc(path, doc, newConfigFileMode)
+	if err := writeJSONEntry(doc, opencodeEntryPath, []jsonField{
+		{"type", "local"},
+		{"command", argv},
+		{"enabled", e.Enabled},
+	}, opencodeServer{Type: "local", Command: argv, Enabled: e.Enabled}); err != nil {
+		return err
+	}
+	return doc.save(newConfigFileMode)
 }
 
 func (a *opencodeAdapter) RemoveEntry(path string) (bool, error) {
 	if err := checkJsonc(path); err != nil {
 		return false, err
 	}
-	doc, err := readJSONDoc(path)
+	doc, err := loadJSONDoc(path)
 	if err != nil {
 		return false, err
 	}
-	servers, err := opencodeServersMap(doc, path)
-	if err != nil {
+	removed, err := doc.remove(opencodeEntryPath...)
+	if err != nil || !removed {
 		return false, err
 	}
-	if servers == nil {
-		return false, nil
-	}
-	if _, ok := servers[repokeeperKey]; !ok {
-		return false, nil
-	}
-	delete(servers, repokeeperKey)
-	doc["mcp"] = servers
-	return true, writeJSONDoc(path, doc, newConfigFileMode)
-}
-
-// opencodeServersMap returns the mcp object from doc, or nil if no mcp
-// key is present. Errors if the key exists but its value is not a JSON
-// object.
-func opencodeServersMap(doc map[string]any, path string) (map[string]any, error) {
-	raw, ok := doc["mcp"]
-	if !ok {
-		return nil, nil
-	}
-	m, ok := raw.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("parse %q: mcp is not a JSON object (got %T)", path, raw)
-	}
-	return m, nil
+	return true, doc.save(newConfigFileMode)
 }

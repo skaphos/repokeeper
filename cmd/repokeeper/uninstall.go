@@ -27,10 +27,12 @@ func init() {
 }
 
 // uninstallTarget pairs a runtime adapter with the resolved config
-// path its entry lives at.
+// path its entry lives at. err is set when the runtime's config could
+// not be resolved or read; path is then empty if it was never resolved.
 type uninstallTarget struct {
 	runtime mcpinstall.Runtime
 	path    string
+	err     error
 }
 
 func runUninstall(cmd *cobra.Command, _ []string) error {
@@ -55,9 +57,17 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 		return errors.New("no MCP-capable runtime detected; pass --claude, --codex, --opencode, or --grok explicitly")
 	}
 
-	targets, err := collectUninstallTargets(runtimes, scope, explicit)
-	if err != nil {
+	if err := requireScopeSupport(runtimes, scope, explicit); err != nil {
 		return err
+	}
+	// A runtime whose config cannot be read is reported and skipped; the
+	// others are still offered for removal (ADR-0008, #405).
+	targets, failures := collectUninstallTargets(runtimes, scope)
+	for _, f := range failures {
+		reportRuntimeFailure(cmd, f.runtime.Name(), f.path, f.err)
+	}
+	if len(failures) > 0 {
+		raiseExitCode(cmd, 1)
 	}
 	if len(targets) == 0 {
 		return nil
@@ -78,7 +88,9 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 	for _, t := range targets {
 		removed, err := t.runtime.RemoveEntry(t.path)
 		if err != nil {
-			return err
+			reportRuntimeFailure(cmd, t.runtime.Name(), t.path, err)
+			raiseExitCode(cmd, 1)
+			continue
 		}
 		if removed {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "removed %s from %s\n", t.runtime.Name(), t.path); err != nil {
@@ -89,31 +101,28 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// collectUninstallTargets resolves config paths for each selected
-// runtime, filters to those that actually have our entry to remove,
-// and surfaces unsupported-scope errors only when the runtime was
-// explicitly requested.
-func collectUninstallTargets(runtimes []mcpinstall.Runtime, scope mcpinstall.Scope, explicit bool) ([]uninstallTarget, error) {
-	var targets []uninstallTarget
+// collectUninstallTargets resolves the config path of each selected runtime
+// and keeps those that actually hold our entry. A runtime without a config at
+// scope is skipped (requireScopeSupport has already rejected explicit ones);
+// one whose config cannot be resolved or read is returned as a failure, with
+// err set, rather than stopping the others.
+func collectUninstallTargets(runtimes []mcpinstall.Runtime, scope mcpinstall.Scope) (targets, failures []uninstallTarget) {
 	for _, r := range runtimes {
 		path, err := r.ConfigPath(scope)
-		if err != nil {
-			if errors.Is(err, mcpinstall.ErrScopeUnsupported) {
-				if explicit {
-					return nil, fmt.Errorf("%s does not support --scope %s", r.Name(), scope)
-				}
+		if errors.Is(err, mcpinstall.ErrScopeUnsupported) {
+			continue
+		}
+		if err == nil {
+			var present bool
+			if _, present, err = r.ReadEntry(path); err == nil && !present {
 				continue
 			}
-			return nil, err
 		}
-		_, present, err := r.ReadEntry(path)
 		if err != nil {
-			return nil, err
-		}
-		if !present {
+			failures = append(failures, uninstallTarget{runtime: r, path: path, err: err})
 			continue
 		}
 		targets = append(targets, uninstallTarget{runtime: r, path: path})
 	}
-	return targets, nil
+	return targets, failures
 }
