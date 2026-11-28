@@ -367,3 +367,73 @@ func TestOpenCodeRefusesJsoncSibling(t *testing.T) {
 		t.Fatal(".json file should not have been created")
 	}
 }
+
+// opencodeConfigWithUserKeys has a stale RepoKeeper entry the user extended
+// with environment and timeout, plus content a map round trip would damage:
+// unsorted keys, an integer above 2^53, and < and & in a string (issue #405).
+const opencodeConfigWithUserKeys = `{
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "system",
+  "mcp": {
+    "repokeeper": {
+      "type": "local",
+      "command": [
+        "/old/repokeeper",
+        "mcp"
+      ],
+      "enabled": true,
+      "environment": {
+        "REPOKEEPER_CONFIG": "/home/u/<cfg>&.yaml"
+      },
+      "timeout": 9007199254740993
+    },
+    "other": {
+      "type": "remote",
+      "url": "https://example.com/mcp"
+    }
+  },
+  "autoupdate": false
+}
+`
+
+func TestOpenCodeWriteEntryChangesOnlyOurEntryAndKeepsUserKeys(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "opencode.json")
+	if err := os.WriteFile(path, []byte(opencodeConfigWithUserKeys), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &opencodeAdapter{}
+	if err := a.WriteEntry(path, Entry{Command: "/new/repokeeper", Args: []string{"mcp"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(opencodeConfigWithUserKeys, `"/old/repokeeper"`, `"/new/repokeeper"`, 1)
+	if string(raw) != want {
+		t.Fatalf("file not byte-identical outside the command value:\ngot:\n%s\nwant:\n%s", raw, want)
+	}
+}
+
+func TestOpenCodeWriteThenRemoveRestoresOriginalBytes(t *testing.T) {
+	t.Parallel()
+	start := strings.Index(opencodeConfigWithUserKeys, `    "repokeeper": {`)
+	end := strings.Index(opencodeConfigWithUserKeys, `    "other": {`)
+	original := opencodeConfigWithUserKeys[:start] + opencodeConfigWithUserKeys[end:]
+	path := filepath.Join(t.TempDir(), "opencode.json")
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &opencodeAdapter{}
+	if err := a.WriteEntry(path, Entry{Command: "/bin/repokeeper", Args: []string{"mcp"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := a.RemoveEntry(path); err != nil || !removed {
+		t.Fatalf("RemoveEntry: removed=%v err=%v", removed, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != original {
+		t.Fatalf("install+uninstall changed the file:\ngot:\n%s\nwant:\n%s", raw, original)
+	}
+}

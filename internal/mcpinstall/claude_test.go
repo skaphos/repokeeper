@@ -279,7 +279,7 @@ func TestClaudeReadEntryRejectsNonObjectEntry(t *testing.T) {
 func TestClaudeRemoveEntryMissingFile(t *testing.T) {
 	t.Parallel()
 	a := &claudeAdapter{}
-	// Path that does not exist — readJSONDoc normalizes this to empty map, and
+	// Path that does not exist — loadJSONDoc normalizes this to an empty object, and
 	// RemoveEntry should return (false, nil) via the "servers is nil" path.
 	path := filepath.Join(t.TempDir(), "does-not-exist.json")
 	removed, err := a.RemoveEntry(path)
@@ -288,6 +288,135 @@ func TestClaudeRemoveEntryMissingFile(t *testing.T) {
 	}
 	if removed {
 		t.Fatal("expected removed=false for missing file")
+	}
+}
+
+// claudeConfigWithUserKeys is a ~/.claude.json laid out the way Claude Code
+// writes it, with a stale RepoKeeper entry the user has extended. Everything
+// in it would be damaged by a map round trip: the integer above 2^53 rounds,
+// the keys sort, and <, >, & and the \u escape are re-encoded (issue #405).
+const claudeConfigWithUserKeys = `{
+  "numStartups": 41,
+  "userID": 9007199254740993,
+  "installMethod": "native",
+  "projects": {
+    "/home/u/<proj> & co": {
+      "allowedTools": [],
+      "lastCost": 0.000123456789012345678
+    }
+  },
+  "mcpServers": {
+    "zeta": {
+      "command": "z"
+    },
+    "repokeeper": {
+      "type": "stdio",
+      "command": "/old/repokeeper",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "REPOKEEPER_CONFIG": "/home/u/.config/repokeeper/é.yaml"
+      },
+      "timeout": 30000
+    },
+    "alpha": {
+      "command": "a"
+    }
+  },
+  "oauthAccount": {
+    "accountUuid": "00000000-0000-0000-0000-000000000000"
+  }
+}
+`
+
+func writeTempConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClaudeWriteEntryChangesOnlyOurEntry(t *testing.T) {
+	t.Parallel()
+	a := &claudeAdapter{}
+	path := writeTempConfig(t, claudeConfigWithUserKeys)
+	if err := a.WriteEntry(path, Entry{Command: "/new/repokeeper", Args: []string{"mcp"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The only change is the command value: every other byte of the file,
+	// including the other keys on our own entry, is untouched.
+	want := strings.Replace(claudeConfigWithUserKeys, `"/old/repokeeper"`, `"/new/repokeeper"`, 1)
+	if string(raw) != want {
+		t.Fatalf("file not byte-identical outside the command value:\ngot:\n%s\nwant:\n%s", raw, want)
+	}
+	e, present, err := a.ReadEntry(path)
+	if err != nil || !present {
+		t.Fatalf("ReadEntry: present=%v err=%v", present, err)
+	}
+	if e.Command != "/new/repokeeper" || len(e.Args) != 1 || e.Args[0] != "mcp" {
+		t.Fatalf("ReadEntry after write: %+v", e)
+	}
+}
+
+func TestClaudeWriteEntryKeepsUserKeysWhenArgsChange(t *testing.T) {
+	t.Parallel()
+	a := &claudeAdapter{}
+	path := writeTempConfig(t, claudeConfigWithUserKeys)
+	if err := a.WriteEntry(path, Entry{Command: "/new/repokeeper", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	got := string(raw)
+	if strings.Contains(got, `"args"`) {
+		t.Fatalf("empty args should remove the args key:\n%s", got)
+	}
+	for _, kept := range []string{`"type": "stdio"`, `"timeout": 30000`, `"REPOKEEPER_CONFIG": "/home/u/.config/repokeeper/é.yaml"`} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("lost user key %s on reinstall:\n%s", kept, got)
+		}
+	}
+}
+
+func TestClaudeWriteThenRemoveRestoresOriginalBytes(t *testing.T) {
+	t.Parallel()
+	a := &claudeAdapter{}
+	// The same file with no RepoKeeper entry: install then uninstall must
+	// give back exactly what the user had.
+	start := strings.Index(claudeConfigWithUserKeys, `    "repokeeper": {`)
+	end := strings.Index(claudeConfigWithUserKeys, `    "alpha": {`)
+	original := claudeConfigWithUserKeys[:start] + claudeConfigWithUserKeys[end:]
+	path := writeTempConfig(t, original)
+
+	if err := a.WriteEntry(path, Entry{Command: "/bin/repokeeper", Args: []string{"mcp"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := a.RemoveEntry(path)
+	if err != nil || !removed {
+		t.Fatalf("RemoveEntry: removed=%v err=%v", removed, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != original {
+		t.Fatalf("install+uninstall changed the file:\ngot:\n%s\nwant:\n%s", raw, original)
+	}
+}
+
+func TestClaudeWriteEntryReplacesNonObjectEntry(t *testing.T) {
+	t.Parallel()
+	a := &claudeAdapter{}
+	path := writeTempConfig(t, "{\n  \"mcpServers\": {\n    \"repokeeper\": \"broken\"\n  }\n}\n")
+	if err := a.WriteEntry(path, Entry{Command: "/bin/repokeeper", Args: []string{"mcp"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	e, present, err := a.ReadEntry(path)
+	if err != nil || !present || e.Command != "/bin/repokeeper" {
+		t.Fatalf("ReadEntry: %+v present=%v err=%v", e, present, err)
 	}
 }
 
