@@ -108,10 +108,33 @@ func (a *codexAdapter) WriteEntry(path string, e Entry) error {
 	if servers == nil {
 		servers = map[string]any{}
 	}
-	// Use a typed struct so TOML serializes the table in a canonical form.
-	servers[repokeeperKey] = codexServer{Command: e.Command, Args: e.Args}
+	mergeTOMLEntry(servers, map[string]any{
+		"command": e.Command,
+		"args":    nilIfEmpty(e.Args),
+	}, codexServer{Command: e.Command, Args: e.Args})
 	doc["mcp_servers"] = servers
 	return writeTOMLDoc(path, doc, newConfigFileMode)
+}
+
+// mergeTOMLEntry writes RepoKeeper's entry into an mcp_servers table. When
+// an entry table already exists, only the keys in fields are set (a nil
+// value deletes its key), so keys the user added to it (env,
+// startup_timeout_sec, ...) survive a reinstall. Otherwise fresh, a typed
+// struct with a canonical field order, becomes the whole entry. Shared by
+// the Codex and Grok adapters.
+func mergeTOMLEntry(servers, fields map[string]any, fresh any) {
+	entry, ok := servers[repokeeperKey].(map[string]any)
+	if !ok {
+		servers[repokeeperKey] = fresh
+		return
+	}
+	for key, value := range fields {
+		if value == nil {
+			delete(entry, key)
+			continue
+		}
+		entry[key] = value
+	}
 }
 
 func (a *codexAdapter) RemoveEntry(path string) (bool, error) {
