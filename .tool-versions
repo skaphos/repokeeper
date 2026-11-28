@@ -1,7 +1,7 @@
-golang        1.27.3
+golang        1.27.4
 golangci-lint 2.15.0
-goreleaser    2.19.0
-syft          1.55.0
-cosign        3.1.4
+goreleaser    2.20.3
+syft          1.57.2
+cosign        3.1.6
 pipx:reuse    6.2.0
-pipx:check-jsonschema 0.39.0
+pipx:check-jsonschema 0.40.0
