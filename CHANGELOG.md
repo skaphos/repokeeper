@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.2](https://github.com/skaphos/repokeeper/compare/v2.1.1...v2.1.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **ci:** put the OCI image version in the registry identifier ([#416](https://github.com/skaphos/repokeeper/issues/416)) ([03d74aa](https://github.com/skaphos/repokeeper/commit/03d74aa6ea6036b1a9d02bb52eb50ba396614ba8))
+* **deps:** bump Go to 1.27.5 and update dependencies for the December 2026 security release ([#422](https://github.com/skaphos/repokeeper/issues/422)) ([169e76c](https://github.com/skaphos/repokeeper/commit/169e76cb07c461a6bad4957ace235f2d74c27200))
+
 ## [2.1.1](https://github.com/skaphos/repokeeper/compare/v2.1.0...v2.1.1) (2026-11-28)
 
 
