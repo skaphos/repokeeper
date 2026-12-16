@@ -82,7 +82,7 @@ Implementation requirements:
 
     * `checkout`, `pull`, `reset`, `rebase`, `merge` in v1.
 
-Branch switching and prune execution are separate workflow areas with their own plan -> confirm -> execute lifecycles. [ADR-0002](docs/adr/0002-branch-switch-workflow.md) sets the branch-switch boundaries, and [ADR-0021](docs/adr/0021-branch-target-resolution-and-tracking.md) sets its target resolution and upstream tracking rules. Branch switching is not implemented yet.
+Branch switching and prune execution are separate workflow areas with their own plan -> confirm -> execute lifecycles. [ADR-0002](docs/adr/0002-branch-switch-workflow.md) sets the branch-switch boundaries. [ADR-0021](docs/adr/0021-home-branch-return-and-cleanup.md) (proposed) narrows it to returning repositories to a configured home branch, with optional cleanup. Neither is implemented yet.
 
 ### 4.3 MCP boundary
 
