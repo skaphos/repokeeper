@@ -59,7 +59,7 @@
 
 ## Configuration & Safety Notes
 - Config lives in platform config dirs (example: `%APPDATA%\\repokeeper\\config.yaml` on Windows).
-- The tool is designed to avoid modifying working trees; do not add commands that checkout/pull/reset repositories.
+- The tool is designed to avoid modifying working trees. Do not add commands that checkout/pull/reset repositories, except an explicit plan -> confirm -> execute workflow defined by an accepted ADR, and only within what that ADR allows.
 
 ## Repository Docs & Agent Notes
 - This guide is also available as `CLAUDE.md`, which is a symlink to `AGENTS.md`.
