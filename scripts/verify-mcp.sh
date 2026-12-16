@@ -3,10 +3,11 @@
 #
 # verify-mcp.sh
 #
-# Sets up an isolated, reproducible environment for manual end-to-end
-# verification of the RepoKeeper MCP server from Claude Code (or other clients).
+# Sets up a disposable workspace for end-to-end verification of the RepoKeeper
+# MCP server from Claude Code (or another MCP client).
 #
-# This directly supports closing SKA-201.
+# The reusable checklist lives in docs/mcp-setup.md ("Manual verification
+# checklist"); recorded runs live in docs/mcp-verification-results.md.
 #
 # Usage:
 #   ./scripts/verify-mcp.sh [--cleanup]
@@ -14,21 +15,22 @@
 #   --cleanup   Delete the temporary workspace when the script exits.
 #               By default the workspace is PRESERVED, because the generated
 #               .mcp.json, test repos, and log path must outlive this script
-#               for Claude Code to start the MCP server against them.
+#               for the client to start the MCP server against them.
 #               (--keep is accepted as a no-op alias for the default.)
 #
-# After running, follow the printed instructions to point Claude Code at
-# the generated .mcp.json and run through the verification checklist.
+# Environment:
+#   REPOKEEPER_BIN   Binary to verify. By default the script builds one from
+#                    this checkout, so a stale repokeeper on PATH is never
+#                    tested by accident.
+#   TMPDIR           Parent directory for the workspace (default: /tmp).
 
 set -euo pipefail
 
-# The workspace is preserved by default so the emitted .mcp.json / repos / log
-# remain available to Claude Code after this script exits. Pass --cleanup to
-# remove it on exit instead.
 CLEANUP=false
 case "${1:-}" in
-    --cleanup) CLEANUP=true; shift ;;
-    --keep)    CLEANUP=false; shift ;;
+    --cleanup) CLEANUP=true ;;
+    --keep|"") ;;
+    *) echo "usage: $0 [--cleanup]" >&2; exit 2 ;;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,129 +44,140 @@ fi
 
 echo "==> Creating isolated verification workspace at: $TMP_DIR"
 
-# Create a minimal .repokeeper.yaml (unquoted heredoc so $TMP_DIR expands to
-# the real workspace path instead of a literal "$TMP_DIR/repos").
-cat > "$TMP_DIR/.repokeeper.yaml" << EOF
-roots:
-  - "$TMP_DIR/repos"
+if [[ -n "${REPOKEEPER_BIN:-}" ]]; then
+    BIN="$(command -v "$REPOKEEPER_BIN")" || {
+        echo "REPOKEEPER_BIN is not executable: $REPOKEEPER_BIN" >&2
+        exit 1
+    }
+    # The client may start the server from another directory.
+    [[ "$BIN" == /* ]] || BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
+else
+    BIN="$TMP_DIR/bin/repokeeper"
+    echo "==> Building repokeeper from $REPO_ROOT"
+    (cd "$REPO_ROOT" && go build -o "$BIN" .)
+fi
+
+REPOS="$TMP_DIR/repos"
+REMOTES="$TMP_DIR/remotes"
+CONFIG="$TMP_DIR/.repokeeper.yaml"
+MCP_JSON="$TMP_DIR/.mcp.json"
+LOG_FILE="$TMP_DIR/mcp.log"
+mkdir -p "$REPOS" "$REMOTES"
+
+# The scan root is the directory holding the config, so the bare remotes must
+# be excluded or they would be registered alongside the checkouts.
+cat > "$CONFIG" << EOF
+apiVersion: skaphos.io/repokeeper/v1beta1
+kind: RepoKeeperConfig
+exclude:
+  - "**/remotes/**"
 defaults:
   main_branch: main
 EOF
 
-# Create some test git repositories. Configure a local Git identity per repo so
-# the commits succeed even on machines without a global user.name/user.email
-# (common in CI and clean dev environments).
-mkdir -p "$TMP_DIR/repos"
-
-for name in alpha beta gamma; do
-    repo_path="$TMP_DIR/repos/$name"
-    mkdir -p "$repo_path"
-    git init -q "$repo_path"
-    git -C "$repo_path" checkout -q -b main
-    git -C "$repo_path" config user.name "RepoKeeper Verify"
-    git -C "$repo_path" config user.email "verify@repokeeper.local"
-    echo "# $name" > "$repo_path/README.md"
+# Commit with an explicit identity and no signing so the fixtures do not depend
+# on (or prompt through) the operator's global Git config.
+fixture_commit() {
+    local repo_path="$1" message="$2"
     git -C "$repo_path" add .
-    git -C "$repo_path" commit -q -m "Initial commit for $name"
+    git -C "$repo_path" \
+        -c user.name="RepoKeeper Verify" \
+        -c user.email="verify@repokeeper.local" \
+        -c commit.gpgsign=false \
+        commit -q -m "$message"
+}
+
+# alpha, beta, and gamma are checked out; delta exists only as a remote so
+# add_repository has something to clone without network access.
+for name in alpha beta gamma delta; do
+    remote="$REMOTES/$name.git"
+    seed="$TMP_DIR/seed/$name"
+    git init -q --bare --initial-branch=main "$remote"
+    git init -q --initial-branch=main "$seed"
+    echo "# $name" > "$seed/README.md"
+    if [[ "$name" == "alpha" ]]; then
+        # Only alpha has repo metadata, so get_authoritative_paths and
+        # get_related_repositories have one populated and one empty case.
+        # A file:// repo_id is the remote path without the leading slash/.git.
+        cat > "$seed/.repokeeper-repo.yaml" << EOF
+name: Alpha
+labels:
+  kind: service
+entrypoints:
+  readme: README.md
+paths:
+  authoritative:
+    - README.md
+  low_value:
+    - generated/
+related_repos:
+  - repo_id: "${REMOTES#/}/beta"
+    relationship: depends-on
+EOF
+    fi
+    fixture_commit "$seed" "Initial commit for $name"
+    git -C "$seed" push -q "file://$remote" main
+    if [[ "$name" != "delta" ]]; then
+        git clone -q "file://$remote" "$REPOS/$name"
+    fi
 done
 
-# Make gamma look a bit different (for status testing)
-echo "dirty change" >> "$TMP_DIR/repos/gamma/README.md"
+# Advance beta's remote after the clone: it only shows as "behind" once a sync
+# has really fetched, which makes execute_sync observable.
+echo "upstream change" >> "$TMP_DIR/seed/beta/README.md"
+fixture_commit "$TMP_DIR/seed/beta" "Upstream change for beta"
+git -C "$TMP_DIR/seed/beta" push -q "file://$REMOTES/beta.git" main
+rm -rf "$TMP_DIR/seed"
 
-echo "==> Workspace ready."
-echo ""
+echo "dirty change" >> "$REPOS/gamma/README.md"
 
-# Generate a ready-to-use .mcp.json for Claude Code
-MCP_JSON="$TMP_DIR/.mcp.json"
+# The MCP server refuses to start without a registry.
+"$BIN" scan --config "$CONFIG"
+
 cat > "$MCP_JSON" << EOF
 {
   "mcpServers": {
     "repokeeper-verify": {
-      "command": "repokeeper",
-      "args": ["mcp", "--config", "$TMP_DIR/.repokeeper.yaml", "--log-file", "$TMP_DIR/mcp.log"]
+      "command": "$BIN",
+      "args": ["mcp", "--config", "$CONFIG", "--log-file", "$LOG_FILE"]
     }
   }
 }
 EOF
 
-echo "==> Generated Claude Code config:"
-echo "    Copy this file or its contents:"
-echo "    $MCP_JSON"
-echo ""
-echo "    Or use this snippet in your Claude Code settings:"
-cat "$MCP_JSON"
-echo ""
+cat << EOF
 
-echo "==> Verification Environment Summary"
-echo "    Workspace root:     $TMP_DIR"
-echo "    Config file:        $TMP_DIR/.repokeeper.yaml"
-echo "    Test repos:"
-ls -1 "$TMP_DIR/repos"
-echo "    Log file (after starting): $TMP_DIR/mcp.log"
-echo ""
+==> Verification environment
+    Binary:         $BIN
+$("$BIN" version | sed 's/^/                    /')
+    Config file:    $CONFIG
+    MCP config:     $MCP_JSON
+    Server log:     $LOG_FILE (written once a client connects)
 
-echo "==> Next Steps (for SKA-201)"
-echo ""
-echo "1. Point Claude Code at the MCP server using the .mcp.json above"
-echo "   (either at workspace root or in your Claude settings)."
-echo ""
-echo "2. Start a new conversation in Claude Code with RepoKeeper context."
-echo ""
-echo "3. Work through the checklist below. Record pass/fail per tool."
-echo ""
-echo "4. When finished, post results as a comment on SKA-128 (or SKA-201)."
-echo ""
+    repos/alpha     clean, has .repokeeper-repo.yaml (related to beta)
+    repos/beta      remote is one commit ahead; shows as behind after a fetch
+    repos/gamma     dirty worktree
+    remotes/delta   not checked out; clone it with add_repository using
+                    url  file://$REMOTES/delta.git
+                    path $REPOS/delta
 
-cat << 'CHECKLIST'
+==> Next steps
 
-## MCP Verification Checklist (run from Claude Code)
+1. Start Claude Code with only this server loaded:
 
-### Tool Discovery
-- [ ] Ask Claude to list available RepoKeeper tools. Confirm exactly 14 tools appear.
-- [ ] Verify readOnlyHint / destructiveHint annotations look reasonable on the tools.
+     cd "$TMP_DIR" && claude --strict-mcp-config --mcp-config "$MCP_JSON"
 
-### Read-only Tools
-- [ ] list_repositories
-- [ ] get_repository_context (try alpha, beta, gamma, and a non-existent repo)
-- [ ] get_workspace_config
-- [ ] build_workspace_inventory
-- [ ] select_repositories (with various label/field selectors)
-- [ ] get_repo_metadata, get_authoritative_paths, get_related_repositories
+2. Work through "Manual verification checklist" in docs/mcp-setup.md.
 
-### Planning Tools
-- [ ] plan_sync (with and without filters)
-- [ ] Confirm it never mutates anything
+3. Record the results in docs/mcp-verification-results.md and post a summary
+   on the GitHub issue or pull request that prompted the run.
 
-### Mutation Tools + Safety
-- [ ] scan_workspace (on the temp workspace)
-- [ ] execute_sync
-  - [ ] Rejects without confirm=true (or with confirm=false)
-  - [ ] Succeeds with confirm=true (observe the plan execution)
-- [ ] set_labels (add/remove labels on a repo)
-- [ ] add_repository
-- [ ] remove_repository (try tracking-only vs full delete)
-
-### Structured Content & Errors
-- [ ] Confirm list-returning tools return structuredContent as objects (not bare arrays)
-- [ ] Trigger and observe good error messages for invalid inputs
-
-### Overall
-- [ ] No unexpected "expected record / received array" errors
-- [ ] Claude can reason correctly using the tool outputs
-- [ ] Log file at $TMP_DIR/mcp.log looks clean
-
-CHECKLIST
+EOF
 
 if [[ "$CLEANUP" == "true" ]]; then
-    echo ""
-    echo "==> --cleanup was used. Workspace will be removed when this script exits."
-    echo "    Note: Claude Code cannot use the generated .mcp.json after that."
+    echo "==> --cleanup was used: the workspace is removed as this script exits,"
+    echo "    so the MCP config above will not work afterwards."
 else
-    echo ""
-    echo "==> Workspace preserved at: $TMP_DIR"
-    echo "    Delete it manually when you are finished with verification,"
-    echo "    or re-run with --cleanup to have it removed automatically."
+    echo "==> Workspace preserved. Delete it when finished:"
+    echo "    rm -rf \"$TMP_DIR\""
 fi
-
-echo ""
-echo "Script complete. Good luck with the verification!"
