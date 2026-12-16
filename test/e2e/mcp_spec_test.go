@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -139,6 +140,45 @@ var _ = Describe("Real MCP stdio", func() {
 			}
 		}
 		Expect(addedStillRegistered).To(BeFalse())
+	})
+
+	It("identifies every checkout of one repo the same way in context and list results", func() {
+		ctx := context.Background()
+		workspace, _, err := materializeCanonical(ctx, GinkgoT().TempDir(), SeedMissingOnly)
+		Expect(err).NotTo(HaveOccurred())
+		session, err := startMCPSession(ctx, workspace)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { Expect(session.Close()).To(Succeed()) })
+
+		remoteURL := workspace.Repositories["clean metadata repository"].RemoteURL
+		wantTypes := map[string]string{
+			filepath.Join(workspace.WorkspaceRoot, "clean-mirror"):   "mirror",
+			filepath.Join(workspace.WorkspaceRoot, "clean-checkout"): "checkout",
+		}
+		for path, repoType := range wantTypes {
+			added := invokeMCP(session, "add_repository", map[string]any{"url": remoteURL, "path": path, "mirror": repoType == "mirror"})
+			Expect(requireToolSuccess(added)).To(Succeed())
+		}
+
+		listed, err := requireListField(invokeMCP(session, "list_repositories", map[string]any{"status": "present"}), "repositories")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(listed).To(HaveLen(len(wantTypes)))
+		for _, item := range listed {
+			entry, ok := item.(map[string]any)
+			Expect(ok).To(BeTrue())
+			path, ok := entry["path"].(string)
+			Expect(ok).To(BeTrue())
+			By(path)
+			result := invokeMCP(session, "get_repository_context", map[string]any{"repo": path})
+			Expect(requireToolSuccess(result)).To(Succeed())
+			envelope, err := decodeStructured[map[string]any](result)
+			Expect(err).NotTo(HaveOccurred())
+			repository := mcpEnvelopePayload(envelope)
+			Expect(repository).To(HaveKeyWithValue("checkout_id", filepath.Base(path)))
+			Expect(repository).To(HaveKeyWithValue("checkout_id", entry["checkout_id"]))
+			Expect(repository).To(HaveKeyWithValue("type", wantTypes[path]))
+			Expect(repository).To(HaveKeyWithValue("type", entry["type"]))
+		}
 	})
 })
 
