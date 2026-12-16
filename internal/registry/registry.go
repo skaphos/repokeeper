@@ -87,7 +87,27 @@ func Save(reg *Registry, path string) error {
 // Upsert adds or updates an entry in the registry by repo_id + checkout_id.
 // If the repo_id + checkout_id already exists, it updates path, last_seen, and status.
 // If new, it appends the entry.
+//
+// Optional fields left empty keep their saved values. That includes the repo
+// metadata snapshot, so a caller that did not inspect metadata cannot erase it.
+// Use UpsertWithRepoMetadata to save the result of an inspection.
 func (r *Registry) Upsert(entry Entry) {
+	r.upsert(entry)
+}
+
+// UpsertWithRepoMetadata is Upsert for an entry whose repo metadata fields hold
+// a fresh inspection result. They replace the saved snapshot as a unit, so
+// empty fields clear it: no file, or no error, is a result too.
+func (r *Registry) UpsertWithRepoMetadata(entry Entry) {
+	// Keep these as two statements: upsert can replace r.Entries, and Go does
+	// not specify whether r.Entries[r.upsert(entry)] reads the slice before or
+	// after the call.
+	i := r.upsert(entry)
+	setRepoMetadataSnapshot(&r.Entries[i], entry)
+}
+
+// upsert implements Upsert and returns the index of the resulting entry.
+func (r *Registry) upsert(entry Entry) int {
 	// Backfill any legacy entries first so the loops below can compare
 	// checkout_id fields directly without mutating during iteration.
 	r.ensureCheckoutIDs()
@@ -100,22 +120,21 @@ func (r *Registry) Upsert(entry Entry) {
 				merged.Status = StatusMoved
 			}
 			r.Entries[i] = merged
-			r.collapseDuplicatePaths(i)
-			return
+			return r.collapseDuplicatePaths(i)
 		}
 	}
 
 	for i := range r.Entries {
 		if sameRegistryPath(r.Entries[i].Path, entry.Path) {
 			r.Entries[i] = mergeRegistryEntry(r.Entries[i], entry)
-			r.collapseDuplicatePaths(i)
-			return
+			return r.collapseDuplicatePaths(i)
 		}
 	}
 	if entry.Status == "" {
 		entry.Status = StatusPresent
 	}
 	r.Entries = append(r.Entries, entry)
+	return len(r.Entries) - 1
 }
 
 // ensureCheckoutIDs trims stored IDs and assigns an unused checkout_id to any
@@ -265,19 +284,27 @@ func mergeRegistryEntry(existing, incoming Entry) Entry {
 	if merged.Annotations == nil && len(existing.Annotations) > 0 {
 		merged.Annotations = cloneStringMap(existing.Annotations)
 	}
-	if merged.RepoMetadataFile == "" {
-		merged.RepoMetadataFile = existing.RepoMetadataFile
-	}
-	if merged.RepoMetadataError == "" {
-		merged.RepoMetadataError = existing.RepoMetadataError
-	}
-	if merged.RepoMetadataFingerprint == "" {
-		merged.RepoMetadataFingerprint = existing.RepoMetadataFingerprint
-	}
-	if merged.RepoMetadata == nil && existing.RepoMetadata != nil {
-		merged.RepoMetadata = cloneRepoMetadata(existing.RepoMetadata)
+	// The four metadata fields describe one observation of one file. Keep or
+	// replace them together: mixing two observations can pair old contents with
+	// a new fingerprint, which later reads would trust as a valid cache hit.
+	if !merged.HasRepoMetadataSnapshot() {
+		setRepoMetadataSnapshot(&merged, existing)
 	}
 	return merged
+}
+
+// HasRepoMetadataSnapshot reports whether the entry holds any saved repo
+// metadata state, valid or not.
+func (e Entry) HasRepoMetadataSnapshot() bool {
+	return e.RepoMetadataFile != "" || e.RepoMetadataError != "" || e.RepoMetadataFingerprint != "" || e.RepoMetadata != nil
+}
+
+// setRepoMetadataSnapshot replaces dst's repo metadata fields with src's.
+func setRepoMetadataSnapshot(dst *Entry, src Entry) {
+	dst.RepoMetadataFile = src.RepoMetadataFile
+	dst.RepoMetadataError = src.RepoMetadataError
+	dst.RepoMetadataFingerprint = src.RepoMetadataFingerprint
+	dst.RepoMetadata = cloneRepoMetadata(src.RepoMetadata)
 }
 
 func sameRegistryPath(a, b string) bool {
@@ -303,10 +330,9 @@ func canonicalRegistryPath(path string) (string, bool) {
 	return filepath.Clean(trimmed), true
 }
 
-func (r *Registry) collapseDuplicatePaths(keepIndex int) {
-	if r == nil || keepIndex < 0 || keepIndex >= len(r.Entries) {
-		return
-	}
+// collapseDuplicatePaths merges every other entry at the same path into the one
+// at keepIndex and returns the index that entry ends up at.
+func (r *Registry) collapseDuplicatePaths(keepIndex int) int {
 	keep := r.Entries[keepIndex]
 	collapsed := make([]Entry, 0, len(r.Entries))
 	for i := range r.Entries {
@@ -321,6 +347,7 @@ func (r *Registry) collapseDuplicatePaths(keepIndex int) {
 	}
 	collapsed = append(collapsed, keep)
 	r.Entries = collapsed
+	return len(r.Entries) - 1
 }
 
 func SeedRepoMetadataStatus(entry Entry, status *model.RepoStatus) {

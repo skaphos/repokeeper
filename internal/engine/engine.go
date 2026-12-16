@@ -216,7 +216,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions) ([]model.RepoStatus
 			PrimaryRemote: res.PrimaryRemote,
 		}
 		registry.SeedRepoMetadataStatus(seedEntry, &status)
-		repometa.Apply(&status)
+		metadataObserved := repometa.Apply(&status)
 
 		entry := registry.Entry{
 			RepoID:    repoID,
@@ -225,8 +225,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions) ([]model.RepoStatus
 			LastSeen:  now,
 			Status:    registry.StatusPresent,
 		}
-		registry.StoreRepoMetadataStatus(&entry, status)
-		e.upsertRegistryEntry(entry)
+		e.upsertScannedEntry(entry, status, metadataObserved)
 		checkoutID := ""
 		if entry := e.registry.FindEntry(repoID, res.Path); entry != nil {
 			checkoutID = entry.CheckoutID
@@ -1689,6 +1688,23 @@ func (e *Engine) upsertRegistryEntry(entry registry.Entry) {
 		e.registry = &registry.Registry{}
 	}
 	e.registry.Upsert(entry)
+}
+
+// upsertScannedEntry saves a discovered checkout together with the metadata
+// state read from it. When that state could not be observed, a snapshot saved
+// earlier is kept; without one the read failure is saved, so it stays visible.
+func (e *Engine) upsertScannedEntry(entry registry.Entry, status model.RepoStatus, metadataObserved bool) {
+	e.registryMu.Lock()
+	defer e.registryMu.Unlock()
+	if metadataObserved {
+		registry.StoreRepoMetadataStatus(&entry, status)
+		e.registry.UpsertWithRepoMetadata(entry)
+		return
+	}
+	e.registry.Upsert(entry)
+	if saved := e.registry.FindCheckout(entry.RepoID, entry.Path); saved != nil && !saved.HasRepoMetadataSnapshot() {
+		registry.StoreRepoMetadataStatus(saved, status)
+	}
 }
 
 func (e *Engine) replaceRegistryEntry(entry registry.Entry) {
