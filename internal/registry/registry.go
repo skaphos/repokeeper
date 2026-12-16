@@ -99,7 +99,11 @@ func (r *Registry) Upsert(entry Entry) {
 // a fresh inspection result. They replace the saved snapshot as a unit, so
 // empty fields clear it: no file, or no error, is a result too.
 func (r *Registry) UpsertWithRepoMetadata(entry Entry) {
-	setRepoMetadataSnapshot(&r.Entries[r.upsert(entry)], entry)
+	// Keep these as two statements: upsert can replace r.Entries, and Go does
+	// not specify whether r.Entries[r.upsert(entry)] reads the slice before or
+	// after the call.
+	i := r.upsert(entry)
+	setRepoMetadataSnapshot(&r.Entries[i], entry)
 }
 
 // upsert implements Upsert and returns the index of the resulting entry.
