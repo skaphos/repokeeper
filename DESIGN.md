@@ -82,7 +82,7 @@ Implementation requirements:
 
     * `checkout`, `pull`, `reset`, `rebase`, `merge` in v1.
 
-Branch switching and prune execution are separate workflow areas with their own plan -> confirm -> execute lifecycles.
+Branch switching and prune execution are separate workflow areas with their own plan -> confirm -> execute lifecycles. [ADR-0002](docs/adr/0002-branch-switch-workflow.md) sets the branch-switch boundaries, and [ADR-0021](docs/adr/0021-branch-target-resolution-and-tracking.md) sets its target resolution and upstream tracking rules. Branch switching is not implemented yet.
 
 ### 4.3 MCP boundary
 
