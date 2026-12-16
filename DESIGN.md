@@ -358,6 +358,8 @@ RepoKeeper supports an optional repo-root metadata file with this lookup order:
 The file is read at runtime and merged into `RepoStatus` as a nested `repo_metadata` block plus `repo_metadata_file`, `repo_metadata_fingerprint`, and `repo_metadata_error` fields.
 RepoKeeper also stores a derived snapshot of those fields in the machine-local registry so later `scan`, `get`, `describe`, and MCP reads can reuse validated metadata when the on-disk fingerprint is unchanged.
 
+`scan` replaces the four snapshot fields together with what it observed, so fixing a file clears the saved error and deleting it clears the saved contents. If the checkout is missing, or the checkout or file cannot be read, the last saved snapshot is kept; a read failure is saved only when there is no earlier snapshot, and is never cached by fingerprint. Registry writes that do not inspect metadata (`add`, upstream repair) leave the snapshot unchanged.
+
 Validation rules:
 
 * `apiVersion` and `kind` are optional, but when present must match the supported schema.

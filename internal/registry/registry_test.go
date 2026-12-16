@@ -756,3 +756,121 @@ func TestLookupsDoNotMutateEntries(t *testing.T) {
 
 	g.Expect(reg.Entries[0].CheckoutID).To(BeEmpty(), "read-only lookups must not mutate the stored entry")
 }
+
+func metadataSnapshotEntry(checkoutID, path string) registry.Entry {
+	return registry.Entry{
+		RepoID:                  "github.com/acme/repo",
+		CheckoutID:              checkoutID,
+		Path:                    path,
+		Type:                    "mirror",
+		Branch:                  "release",
+		Status:                  registry.StatusPresent,
+		Labels:                  map[string]string{"env": "prod"},
+		Annotations:             map[string]string{"owner": "sre"},
+		RepoMetadataFile:        path + "/.repokeeper-repo.yaml",
+		RepoMetadataFingerprint: "saved-fingerprint",
+		RepoMetadata:            &model.RepoMetadata{Name: "Saved"},
+	}
+}
+
+func TestUpsertWithoutMetadataKeepsSavedSnapshot(t *testing.T) {
+	t.Parallel()
+	valid := metadataSnapshotEntry("custom", "/worktrees/repo")
+	invalid := metadataSnapshotEntry("custom", "/worktrees/repo")
+	invalid.RepoMetadata = nil
+	invalid.RepoMetadataError = "invalid metadata"
+
+	for name, saved := range map[string]registry.Entry{"valid": valid, "invalid": invalid} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			reg := &registry.Registry{Entries: []registry.Entry{saved}}
+
+			// The shape `add` and CloneAndRegister build: metadata not inspected.
+			reg.Upsert(registry.Entry{
+				RepoID:    saved.RepoID,
+				Path:      saved.Path,
+				RemoteURL: "git@github.com:acme/repo.git",
+				Status:    registry.StatusPresent,
+			})
+
+			want := saved
+			want.RemoteURL = "git@github.com:acme/repo.git"
+			g.Expect(reg.Entries).To(Equal([]registry.Entry{want}))
+		})
+	}
+}
+
+func TestUpsertNeverMixesMetadataSnapshots(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	saved := metadataSnapshotEntry("custom", "/worktrees/repo")
+	reg := &registry.Registry{Entries: []registry.Entry{saved}}
+
+	reg.Upsert(registry.Entry{
+		RepoID:                  saved.RepoID,
+		Path:                    saved.Path,
+		RepoMetadataFile:        saved.RepoMetadataFile,
+		RepoMetadataFingerprint: "new-fingerprint",
+		RepoMetadataError:       "invalid metadata",
+	})
+
+	g.Expect(reg.Entries).To(HaveLen(1))
+	g.Expect(reg.Entries[0].RepoMetadata).To(BeNil(), "old contents must not be paired with a new fingerprint")
+	g.Expect(reg.Entries[0].RepoMetadataFingerprint).To(Equal("new-fingerprint"))
+}
+
+func TestUpsertWithRepoMetadataReplacesSnapshotAsUnit(t *testing.T) {
+	t.Parallel()
+	path := "/worktrees/repo"
+	duplicate := metadataSnapshotEntry("other", path)
+	duplicate.RepoID = "github.com/acme/renamed"
+	sibling := metadataSnapshotEntry("sibling", "/worktrees/sibling")
+
+	for name, incoming := range map[string]registry.Entry{
+		"absent": {},
+		"invalid": {
+			RepoMetadataFile:        path + "/.repokeeper-repo.yaml",
+			RepoMetadataFingerprint: "new-fingerprint",
+			RepoMetadataError:       "invalid metadata",
+		},
+		"valid": {
+			RepoMetadataFile:        path + "/.repokeeper-repo.yaml",
+			RepoMetadataFingerprint: "new-fingerprint",
+			RepoMetadata:            &model.RepoMetadata{Name: "Fresh"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			saved := metadataSnapshotEntry("custom", path)
+			saved.RepoMetadataError = "saved error"
+			// The duplicate shares the path, so collapsing it must not bring
+			// its snapshot back either.
+			reg := &registry.Registry{Entries: []registry.Entry{saved, duplicate, sibling}}
+
+			entry := incoming
+			entry.RepoID = saved.RepoID
+			entry.Path = path
+			entry.Status = registry.StatusPresent
+			reg.UpsertWithRepoMetadata(entry)
+
+			want := entry
+			want.CheckoutID = saved.CheckoutID
+			want.Type = saved.Type
+			want.Branch = saved.Branch
+			want.Labels = saved.Labels
+			want.Annotations = saved.Annotations
+			g.Expect(reg.Entries).To(ConsistOf(want, sibling))
+		})
+	}
+
+	t.Run("new entry", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+		reg := &registry.Registry{Entries: []registry.Entry{sibling}}
+		fresh := metadataSnapshotEntry("custom", path)
+		reg.UpsertWithRepoMetadata(fresh)
+		g.Expect(reg.Entries).To(Equal([]registry.Entry{sibling, fresh}))
+	})
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -146,9 +147,16 @@ func Save(repoRoot string, metadata *model.RepoMetadata, force bool) (string, er
 	return target, nil
 }
 
-func Apply(status *model.RepoStatus) {
+// Apply refreshes the repo metadata fields of status from disk, reusing the
+// snapshot already in status while the file's fingerprint is unchanged.
+//
+// It reports whether the checkout's metadata state was observed: no file, a
+// valid file, or an invalid one. It returns false when the checkout or the
+// file could not be read. The fields then describe that failure, not the
+// metadata, so a caller must not let them replace a saved snapshot.
+func Apply(status *model.RepoStatus) bool {
 	if status == nil || strings.TrimSpace(status.Path) == "" {
-		return
+		return false
 	}
 	state := discoverMetadataState(status.Path)
 	if state.err != nil {
@@ -157,26 +165,30 @@ func Apply(status *model.RepoStatus) {
 			status.RepoMetadata = nil
 			status.RepoMetadataError = ""
 			status.RepoMetadataFingerprint = ""
-			return
+			// A checkout that is gone also has no metadata file, which says
+			// nothing about the metadata it will have when it returns.
+			return isDir(status.Path)
 		}
 		status.RepoMetadataFile = ""
 		status.RepoMetadata = nil
 		status.RepoMetadataError = state.err.Error()
 		status.RepoMetadataFingerprint = state.fingerprint
-		return
+		return !isReadFailure(state.err)
 	}
 
 	fingerprintMatches := status.RepoMetadataFingerprint != "" && status.RepoMetadataFingerprint == state.fingerprint
 	if fingerprintMatches && status.RepoMetadataFile == state.path {
 		if status.RepoMetadata != nil {
-			status.RepoMetadataError = ""
-			if strings.TrimSpace(status.RepoMetadata.RepoID) != "" && strings.TrimSpace(status.RepoID) != "" && status.RepoMetadata.RepoID != status.RepoID {
-				status.RepoMetadataError = fmt.Sprintf("repo metadata repo_id %q does not match discovered repo_id %q", status.RepoMetadata.RepoID, status.RepoID)
+			// An identity mismatch is the only error valid contents can carry.
+			// Any other pairing was half-merged by an older scan: the contents
+			// may predate the fingerprint, so read the file again.
+			mismatch := repoIDMismatchError(status.RepoMetadata, status.RepoID)
+			if status.RepoMetadataError == "" || status.RepoMetadataError == mismatch {
+				status.RepoMetadataError = mismatch
+				return true
 			}
-			return
-		}
-		if strings.TrimSpace(status.RepoMetadataError) != "" {
-			return
+		} else if strings.TrimSpace(status.RepoMetadataError) != "" {
+			return true
 		}
 	}
 
@@ -187,7 +199,7 @@ func Apply(status *model.RepoStatus) {
 			status.RepoMetadata = nil
 			status.RepoMetadataError = ""
 			status.RepoMetadataFingerprint = ""
-			return
+			return isDir(status.Path)
 		}
 		if path == "" {
 			path = state.path
@@ -196,15 +208,41 @@ func Apply(status *model.RepoStatus) {
 		status.RepoMetadataError = err.Error()
 		status.RepoMetadata = nil
 		status.RepoMetadataFingerprint = state.fingerprint
-		return
+		if isReadFailure(err) {
+			// The fingerprint covers size and mtime, which fixing permissions
+			// does not change. Caching this error would make it permanent.
+			status.RepoMetadataFingerprint = ""
+			return false
+		}
+		return true
 	}
 	status.RepoMetadataFile = path
 	status.RepoMetadataFingerprint = state.fingerprint
-	status.RepoMetadataError = ""
+	status.RepoMetadataError = repoIDMismatchError(metadata, status.RepoID)
 	status.RepoMetadata = metadata
-	if metadata != nil && strings.TrimSpace(metadata.RepoID) != "" && strings.TrimSpace(status.RepoID) != "" && metadata.RepoID != status.RepoID {
-		status.RepoMetadataError = fmt.Sprintf("repo metadata repo_id %q does not match discovered repo_id %q", metadata.RepoID, status.RepoID)
+	return true
+}
+
+// repoIDMismatchError returns the error text for metadata that names a
+// repository other than the discovered one, or "" when they agree or either
+// side is unknown.
+func repoIDMismatchError(metadata *model.RepoMetadata, repoID string) string {
+	if metadata == nil || strings.TrimSpace(metadata.RepoID) == "" || strings.TrimSpace(repoID) == "" || metadata.RepoID == repoID {
+		return ""
 	}
+	return fmt.Sprintf("repo metadata repo_id %q does not match discovered repo_id %q", metadata.RepoID, repoID)
+}
+
+// isReadFailure reports whether err came from the filesystem rather than from
+// the file's contents. Parse and validation errors never wrap a PathError.
+func isReadFailure(err error) bool {
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr)
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 type metadataState struct {

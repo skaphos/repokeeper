@@ -800,3 +800,69 @@ func mustMetadataFingerprint(t *testing.T, repo string) string {
 	}
 	return state.fingerprint
 }
+
+func TestApplyReportsWhetherMetadataWasObserved(t *testing.T) {
+	t.Parallel()
+	const repoID = "github.com/example/repo"
+	write := func(t *testing.T, repo, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, repo string)
+		want  bool
+	}{
+		{name: "no file", setup: func(*testing.T, string) {}, want: true},
+		{name: "valid file", setup: func(t *testing.T, repo string) { write(t, repo, PreferredFilename, "name: Repo\n") }, want: true},
+		{name: "invalid file", setup: func(t *testing.T, repo string) { write(t, repo, PreferredFilename, "not: [valid yaml") }, want: true},
+		{name: "conflicting files", setup: func(t *testing.T, repo string) {
+			write(t, repo, PreferredFilename, "name: Repo\n")
+			write(t, repo, LegacyFilename, "name: Repo\n")
+		}, want: true},
+		{name: "missing checkout", setup: func(t *testing.T, repo string) {
+			if err := os.Remove(repo); err != nil {
+				t.Fatalf("remove checkout: %v", err)
+			}
+		}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			repo := filepath.Join(t.TempDir(), "repo")
+			if err := os.Mkdir(repo, 0o755); err != nil {
+				t.Fatalf("create checkout: %v", err)
+			}
+			tt.setup(t, repo)
+			// The second pass covers the cached path.
+			status := &model.RepoStatus{Path: repo, RepoID: repoID}
+			for pass := 1; pass <= 2; pass++ {
+				if got := Apply(status); got != tt.want {
+					t.Fatalf("pass %d: Apply() = %v, want %v (status %+v)", pass, got, tt.want, status)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyRecomputesRepoIDMismatchForCachedSnapshot(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	writeRepoMetadataFile(t, filepath.Join(repo, PreferredFilename), model.RepoMetadata{Name: "Repo", RepoID: "github.com/example/repo"})
+	status := &model.RepoStatus{Path: repo, RepoID: "github.com/example/other"}
+
+	for pass := 1; pass <= 2; pass++ {
+		Apply(status)
+		if status.RepoMetadata == nil || !strings.Contains(status.RepoMetadataError, "does not match discovered repo_id") {
+			t.Fatalf("pass %d: expected metadata with a mismatch error, got %+v", pass, status)
+		}
+	}
+
+	status.RepoID = "github.com/example/repo"
+	Apply(status)
+	if status.RepoMetadata == nil || status.RepoMetadataError != "" {
+		t.Fatalf("expected the mismatch error to clear once the repo ids agree, got %+v", status)
+	}
+}
