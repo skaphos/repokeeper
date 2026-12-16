@@ -50,10 +50,13 @@ func (s *MCPServer) handleGetRepositoryContext(ctx context.Context, req mcp.Call
 	}
 
 	resp := repoContextResponse{
-		RepoID:        status.RepoID,
-		CheckoutID:    status.CheckoutID,
+		RepoID: status.RepoID,
+		// InspectRepo reports live Git state and leaves checkout_id and type
+		// empty: only the registry records them. Use the effective ID that
+		// resolveRepo accepts, so the reported one round-trips.
+		CheckoutID:    entry.EffectiveCheckoutID(),
 		Path:          status.Path,
-		Type:          status.Type,
+		Type:          entry.Type,
 		Bare:          status.Bare,
 		Labels:        mergeLabels(entry.Labels, status.Labels),
 		Annotations:   entry.Annotations,

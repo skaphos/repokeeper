@@ -663,6 +663,49 @@ var _ = Describe("MCPServer", func() {
 			Expect(labels).To(HaveKey("env"))
 			Expect(labels).To(HaveKey("runtime"))
 		})
+
+		// InspectRepo reports live Git state only, so checkout_id and type must
+		// come from the registry entry the selector resolved to.
+		It("reports the registered checkout_id and type of each checkout", func() {
+			mirrorPath := fixturePath("/home/user/mirrors/alpha")
+			devPath := fixturePath("/home/user/dev/alpha")
+			eng.reg.Entries = append(eng.reg.Entries,
+				registry.Entry{RepoID: "github.com/example/alpha", CheckoutID: "alpha-mirror", Path: mirrorPath, Type: "mirror", Status: registry.StatusPresent},
+				registry.Entry{RepoID: "github.com/example/alpha", CheckoutID: "alpha-dev", Path: devPath, Type: "checkout", Status: registry.StatusPresent},
+			)
+
+			for _, want := range []struct{ repo, checkoutID, path, repoType string }{
+				{repo: mirrorPath, checkoutID: "alpha-mirror", path: mirrorPath, repoType: "mirror"},
+				{repo: "alpha-mirror", checkoutID: "alpha-mirror", path: mirrorPath, repoType: "mirror"},
+				{repo: devPath, checkoutID: "alpha-dev", path: devPath, repoType: "checkout"},
+				// No stored ID: the one derived from the path is reported.
+				{repo: fixturePath("/home/user/repos/alpha"), checkoutID: "alpha", path: fixturePath("/home/user/repos/alpha"), repoType: "checkout"},
+			} {
+				By(want.repo)
+				result, err := callTool(srv, "get_repository_context", map[string]any{"repo": want.repo})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.IsError).To(BeFalse(), "%v", result.Content)
+
+				var resp map[string]any
+				Expect(json.Unmarshal(resultJSON(result), &resp)).To(Succeed())
+				Expect(resp).To(HaveKeyWithValue("path", want.path))
+				Expect(resp).To(HaveKeyWithValue("checkout_id", want.checkoutID))
+				Expect(resp).To(HaveKeyWithValue("type", want.repoType))
+			}
+		})
+
+		It("omits type when the registry does not record one", func() {
+			eng.reg.Entries[0].Type = ""
+
+			result, err := callTool(srv, "get_repository_context", map[string]any{"repo": "github.com/example/alpha"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.IsError).To(BeFalse(), "%v", result.Content)
+
+			var resp map[string]any
+			Expect(json.Unmarshal(resultJSON(result), &resp)).To(Succeed())
+			Expect(resp).To(HaveKeyWithValue("checkout_id", "alpha"))
+			Expect(resp).NotTo(HaveKey("type"))
+		})
 	})
 
 	Describe("get_workspace_config", func() {
