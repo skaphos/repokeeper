@@ -137,7 +137,7 @@ absolute path instead, and `checkouts` still lists every checkout of that repo.
 |---|---|---|
 | `plan_sync` | Preview sync actions (always dry-run) | Read-only |
 
-`plan_sync` returns an MCP `structuredContent` object with a `plan` array. Its text content contains the same array. For equivalent health filters and local-update/push options, each entry matches `repokeeper reconcile --dry-run -o json` (array ordering is not significant):
+`plan_sync` returns an MCP `structuredContent` object with `apiVersion` and a `plan` array. Its text content is the same object as JSON. For equivalent health filters and local-update/push options, each entry matches `repokeeper reconcile --dry-run -o json` (array ordering is not significant):
 
 | Field | Meaning |
 |---|---|
@@ -153,6 +153,7 @@ For example, a missing checkout produces:
 
 ```json
 {
+  "apiVersion": "skaphos.io/repokeeper/v1",
   "plan": [{
     "repo_id": "github.com/example/proj",
     "path": "/workspace/proj",
@@ -215,7 +216,7 @@ Examples:
 
 ```json
 {
-  "label_selector": "team=platform",
+  "filter": "behind",
   "confirm": true,
   "update_local": true
 }
@@ -315,7 +316,7 @@ Any runtime that speaks stdio MCP and accepts `{"command": "...", "args": [...]}
 
 ### Custom config path
 
-If your `.repokeeper.yaml` is not in a parent of your working directory, extend the `args` array with `--config`:
+If your `.repokeeper.yaml` is not in a parent of your working directory, extend the `args` array with `--config`. This is the shape used in the [recorded Claude Code run](mcp-verification-results.md). The config must already contain a registry: the server exits with `registry not found` until you have run `repokeeper scan` once.
 
 ```json
 {
@@ -354,57 +355,100 @@ cp docs/skills/repokeeper/SKILL.md ~/.claude/skills/repokeeper/SKILL.md
 
 See [docs/skills/README.md](skills/README.md) for the full list of runtime skill paths and caveats. The previous `repokeeper skill install` CLI was removed in ADR-0008 — MCP via `repokeeper install` is the preferred integration surface for runtimes that support it.
 
-## Manual Verification Checklist (MCP Phase 4 / SKA-470)
+## Manual verification checklist
 
-Use this checklist when validating a new RepoKeeper MCP integration (especially after changes to tools, annotations, or the server).
+Run this after any change to `internal/mcpserver/`, or before a release that touches the MCP
+surface. Record the results in [mcp-verification-results.md](mcp-verification-results.md), which
+holds the latest recorded Claude Code run, and summarize them on the GitHub issue or pull request
+that prompted the run.
 
-### 1. Tool Discovery (all 14 tools visible)
-- [ ] Client lists **exactly 14 tools**
-- [ ] All read-only tools have `readOnlyHint: true`
-- [ ] Mutation tools (`scan_workspace`, `set_labels`, `add_repository`, `remove_repository`) have `readOnlyHint: false`
-- [ ] `execute_sync` and `remove_repository` have `destructiveHint: true`
+### Set up a disposable workspace
 
-### 2. Read-only Tools (safe, no side effects)
-- [ ] `list_repositories` — returns registry entries
-- [ ] `get_repository_context` — deep view for one repo
-- [ ] `get_workspace_config` — current config
-- [ ] `build_workspace_inventory` — live status for repos
-- [ ] `select_repositories` — filtering works
-- [ ] `get_repo_metadata`, `get_authoritative_paths`, `get_related_repositories` — return expected data or null
-
-### 3. Planning Tools (dry-run only)
-- [ ] `plan_sync` — returns a plan without executing anything
-- [ ] `plan_sync` matches CLI dry-run for health filters and rejects unsupported sync label selectors
-
-### 4. Mutation Tools + Safety Gates
-- [ ] `scan_workspace` — updates registry (use a temp workspace)
-- [ ] `execute_sync` **rejects** when `confirm` is missing or `false`
-- [ ] `execute_sync` **succeeds** only when `confirm: true`
-- [ ] `set_labels`, `add_repository`, `remove_repository` — require valid input and update state
-
-### 5. Structured Content + Error Handling
-- [ ] Tools that support it return `structuredContent` (e.g. `execute_sync` results)
-- [ ] Invalid arguments produce clear `isError: true` responses with helpful text
-- [ ] Unknown repo IDs return proper errors
-
-### 6. Client Compatibility Smoke Test
-- [ ] Works in Claude Code (with and without permissions.allow)
-- [ ] Works in at least one other runtime (Codex, OpenCode, Cursor, Windsurf, or a generic MCP client)
-- [ ] Read-only tools can be auto-approved via permissions; mutations still prompt
-
-Run this checklist after any change to `internal/mcpserver/` or before cutting a release that touches the MCP surface. Record results in the Linear ticket (SKA-470 or SKA-201) or a PR description.
-
-### Reproducible Verification with Script (Recommended for SKA-201)
-
-Instead of manually setting up test data every time, use the helper script:
+Never run the mutation tools against your real workspace. The helper script builds a throwaway one:
 
 ```bash
 ./scripts/verify-mcp.sh
 ```
 
-This script:
-- Creates a fresh, isolated workspace with several test repositories in different states.
-- Generates a ready-to-use `.mcp.json` you can point Claude Code at.
-- Prints the exact verification checklist tailored to the test data it created.
+It builds `repokeeper` from the checkout (set `REPOKEEPER_BIN` to test another binary), creates
+repositories with local `file://` remotes, runs the first scan, and writes a ready-to-use
+`.mcp.json`. The script prints every path you need:
 
-This makes manual end-to-end verification (SKA-201) repeatable and much less error-prone. After running the script, follow the printed instructions to configure Claude Code and work through the checklist.
+| Fixture | State | Useful for |
+|---|---|---|
+| `repos/alpha` | Clean, has `.repokeeper-repo.yaml` | Metadata, authoritative paths, related repos |
+| `repos/beta` | Remote is one commit ahead, not yet fetched | Becomes `behind` after `execute_sync`, then `equal` with `update_local: true` |
+| `repos/gamma` | Uncommitted change | Health filters and field selectors |
+| `remotes/delta.git` | Not checked out | `add_repository`, then `remove_repository` with `delete_files` |
+
+### Connect Claude Code
+
+Start an interactive session with only this server loaded. Replace `<WORKSPACE>` with the path the
+script printed:
+
+```bash
+cd <WORKSPACE>
+claude --strict-mcp-config --mcp-config <WORKSPACE>/.mcp.json
+```
+
+For a scripted run, use headless mode. `stream-json` output includes each tool call and its
+`structuredContent`, so you can check results without relying on Claude's summary:
+
+```bash
+claude -p --verbose --output-format stream-json \
+  --strict-mcp-config --mcp-config <WORKSPACE>/.mcp.json --tools "" \
+  --allowedTools "mcp__repokeeper-verify__list_repositories" "mcp__repokeeper-verify__plan_sync" \
+  < prompt.txt > run.jsonl
+```
+
+List each tool you want to run in `--allowedTools`. Headless mode denies any other tool that your
+Claude Code settings do not already allow, because nobody can answer a permission prompt; check the
+prompts themselves in an interactive session.
+
+### 1. Tool discovery
+
+- [ ] Client lists **exactly 14 tools**
+- [ ] The nine read-only tools have `readOnlyHint: true`
+- [ ] The five mutation tools (`scan_workspace`, `execute_sync`, `set_labels`, `add_repository`, `remove_repository`) have `readOnlyHint: false`
+- [ ] `execute_sync` and `remove_repository` have `destructiveHint: true`
+
+### 2. Read-only tools
+
+- [ ] `list_repositories` returns registry entries
+- [ ] `get_repository_context` returns git state for one repo, and a clear error for an unknown repo
+- [ ] `get_workspace_config` returns the disposable workspace's config, not your real one
+- [ ] `build_workspace_inventory` returns live status, with and without `filter`
+- [ ] `select_repositories` filters by name, field, and label
+- [ ] `get_repo_metadata` returns metadata for alpha and `null` for beta
+- [ ] `get_authoritative_paths` returns paths for alpha and a clear error for beta
+- [ ] `get_related_repositories` returns beta for alpha and `[]` for beta
+
+### 3. Planning
+
+- [ ] `plan_sync` returns a plan and changes nothing
+- [ ] `plan_sync` matches CLI dry-run for health filters and rejects `label_selector`
+
+### 4. Mutation tools and safety gates
+
+Check the workspace on disk after each call, not only the tool's response.
+
+- [ ] `execute_sync` is **rejected** when `confirm` is missing or `false`
+- [ ] `execute_sync` **succeeds** with `confirm: true`
+- [ ] `set_labels` adds and removes labels in the registry
+- [ ] `add_repository` clones and registers delta
+- [ ] `remove_repository` keeps the files by default
+- [ ] `remove_repository` with `delete_files: true` is rejected without `confirm: true`, and deletes the files with it
+- [ ] `scan_workspace` registers a repo whose entry was removed
+
+### 5. Structured content and errors
+
+- [ ] Every successful result has `structuredContent` that is an object, never a bare array
+- [ ] The client reports no `expected record / received array` errors
+- [ ] Invalid arguments produce `isError: true` with helpful text
+
+### 6. Client behavior
+
+- [ ] With the [recommended permissions](#recommended-claude-code-permissions), read-only tools run without a prompt and mutations still prompt
+- [ ] Works in at least one other runtime (Codex, OpenCode, Cursor, Windsurf, or a generic MCP client)
+
+Delete the workspace when you are finished.
