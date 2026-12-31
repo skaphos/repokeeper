@@ -179,7 +179,7 @@ jobs:
           # Pinned to the version release.yml actually releases with, and that
           # .tool-versions pins locally. A floating "~> v2" could validate the
           # config against a different GoReleaser than the one that runs it.
-          version: v2.20.3
+          version: v2.20.7
           install-only: true
       - name: Validate .goreleaser.yaml
         run: goreleaser check
@@ -225,7 +225,7 @@ jobs:
           go-version-file: go.mod
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: v2.20.3
+          version: v2.20.7
           install-only: true
       - name: Run CI build task
         run: go -C tools tool task -d .. build-ci
