@@ -24,7 +24,7 @@ set -euo pipefail
 # The package is cmd/publisher, not cmd/mcp-publisher. The binary names itself
 # mcp-publisher and upstream ships it under that name, but the import path never
 # carried the prefix: every release through v2.0.2 failed to install it.
-MCP_PUBLISHER_MODULE="github.com/modelcontextprotocol/registry/cmd/publisher@v1.8.21"
+MCP_PUBLISHER_MODULE="github.com/modelcontextprotocol/registry/cmd/publisher@v1.8.63"
 MCP_REGISTRY_API="https://registry.modelcontextprotocol.io/v0/servers"
 
 die() {
