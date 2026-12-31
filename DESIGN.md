@@ -723,14 +723,14 @@ RepoKeeper shells out to the installed `git` binary for parity with real-world b
 
 ### 7.0 Git CLI Strategy & Compatibility Matrix
 
-RepoKeeper makes a **closed** compatibility claim for exactly Git `2.53`, `2.54`, and `2.55`. It does not infer support for older or newer lines from a numeric minimum. The executable source of truth is [`test/e2e/testdata/git-compatibility.json`](test/e2e/testdata/git-compatibility.json); it pins every archive, checksum, runner image, and exact patch. Adding a new Git minor retires the oldest line in the same reviewed change.
+RepoKeeper makes a **closed** compatibility claim for exactly Git `2.54`, `2.55`, and `2.56`. It does not infer support for older or newer lines from a numeric minimum. The executable source of truth is [`test/e2e/testdata/git-compatibility.json`](test/e2e/testdata/git-compatibility.json); it pins every archive, checksum, runner image, and exact patch. Adding a new Git minor retires the oldest line in the same reviewed change.
 
-| Environment | Git 2.53 | Git 2.54 | Git 2.55 | Routine representative |
+| Environment | Git 2.54 | Git 2.55 | Git 2.56 | Routine representative |
 | --- | --- | --- | --- | --- |
-| Linux (`ubuntu-24.04`) | 2.53.0 | 2.54.0 | 2.55.0 | 2.55.0 |
-| macOS (`macos-15`) | 2.53.0 | 2.54.0 | 2.55.0 | 2.54.0 |
-| native Windows (`windows-2025`) | 2.53.0.windows.1 | 2.54.0.windows.1 | 2.55.0.windows.1 | 2.55.0.windows.1 |
-| WSL1 / Ubuntu 24.04 (`windows-2025`) | 2.53.0 | 2.54.0 | 2.55.0 | 2.54.0 |
+| Linux (`ubuntu-24.04`) | 2.54.0 | 2.55.0 | 2.56.1 | 2.56.1 |
+| macOS (`macos-15`) | 2.54.0 | 2.55.0 | 2.56.1 | 2.55.0 |
+| native Windows (`windows-2025`) | 2.54.0.windows.1 | 2.55.0.windows.1 | 2.56.1.windows.2 | 2.56.1.windows.2 |
+| WSL1 / Ubuntu 24.04 (`windows-2025`) | 2.54.0 | 2.55.0 | 2.56.1 | 2.55.0 |
 
 Provisioning Git on four runner images is too costly to repeat for every change, so routine pull request CI does not execute the matrix at all. All twelve cells run on the release pull request, gating the merge that cuts the version, and again on the pushed tag, where they produce the exact, unique, successful evidence required before publication. The four representatives remain available as the `routine` scope for local and on-demand runs. WSL uses the checksum-pinned Canonical Noble `20240423` root filesystem and never falls back to native Windows, WSL2, or runner Git.
 

@@ -26,7 +26,7 @@
 # that this pins the base only: the git and ca-certificates package versions
 # installed below float with the Alpine repository, which is stated here rather
 # than implied.
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # git is a hard runtime requirement, not a convenience. ca-certificates is
 # needed for any operation that reaches a remote over HTTPS.
@@ -40,7 +40,7 @@ RUN apk add --no-cache git ca-certificates
 # RepoKeeper explains.
 #
 # Measured, not assumed: at uid 65532 against a bind-mounted repository, git
-# 2.55.0 exits 128 without this setting and 0 with it.
+# 2.56.1 exits 128 without this setting and 0 with it.
 #
 # safe.directory=* is discouraged on a shared multi-user host, because it lets
 # git act on repositories owned by other users. That reasoning does not apply

@@ -43,7 +43,7 @@ var _ = Describe("Closed Git compatibility declaration", func() {
 	It("strictly loads the complete ordered matrix and agrees with DESIGN.md", func() {
 		declaration, err := compatibility.Load(compatibilityDeclarationPath())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(declaration.SupportedMinors).To(Equal([]string{"2.53", "2.54", "2.55"}))
+		Expect(declaration.SupportedMinors).To(Equal([]string{"2.54", "2.55", "2.56"}))
 		Expect(declaration.Cells).To(HaveLen(12))
 		routine, err := compatibility.Expand(declaration, "routine")
 		Expect(err).NotTo(HaveOccurred())
@@ -54,6 +54,17 @@ var _ = Describe("Closed Git compatibility declaration", func() {
 		design, err := os.ReadFile(filepath.Join(moduleRoot, "DESIGN.md"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(compatibility.VerifyDocs(declaration, design)).To(Succeed())
+	})
+
+	It("rejects a DESIGN.md summary that omits a declared Git patch", func() {
+		declaration, err := compatibility.Load(compatibilityDeclarationPath())
+		Expect(err).NotTo(HaveOccurred())
+		design, err := os.ReadFile(filepath.Join(moduleRoot, "DESIGN.md"))
+		Expect(err).NotTo(HaveOccurred())
+		for _, cell := range declaration.Cells {
+			stale := strings.ReplaceAll(string(design), cell.GitPatch, cell.GitMinor)
+			Expect(compatibility.VerifyDocs(declaration, []byte(stale))).To(MatchError(ContainSubstring(cell.GitPatch)))
+		}
 	})
 
 	DescribeTable("rejects compatibility contract drift", func(mutate func(*compatibility.Declaration), field string) {
@@ -68,7 +79,7 @@ var _ = Describe("Closed Git compatibility declaration", func() {
 		Entry("missing cell", func(d *compatibility.Declaration) { d.Cells = d.Cells[:11] }, "complete 4x3"),
 		Entry("duplicate cell", func(d *compatibility.Declaration) { d.Cells[1] = d.Cells[0] }, "duplicate cell"),
 		Entry("floating runner", func(d *compatibility.Declaration) { d.Cells[0].RunnerLabel = "ubuntu-latest" }, "runner_label"),
-		Entry("patch mismatch", func(d *compatibility.Declaration) { d.Cells[0].GitPatch = "2.54.0" }, "git_patch"),
+		Entry("patch mismatch", func(d *compatibility.Declaration) { d.Cells[0].GitPatch = "2.55.0" }, "git_patch"),
 		Entry("provisioner mismatch", func(d *compatibility.Declaration) { d.Cells[0].Provisioner.Kind = "mingit-archive" }, "provisioner.kind"),
 		Entry("missing WSL rootfs", func(d *compatibility.Declaration) {
 			for i := range d.Cells {

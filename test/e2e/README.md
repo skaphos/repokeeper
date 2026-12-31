@@ -25,13 +25,13 @@ Failures print the operation, argument vector, working directory, scenario root,
 
 ## Git compatibility command
 
-`testdata/git-compatibility.json` is the executable source for the closed Git `2.53`/`2.54`/`2.55` claim across Linux, macOS, native Windows, and WSL. Routine pull request CI does not run the matrix. All twelve cells run on the release pull request as a merge gate, and a tagged full release must produce one successful evidence document for all twelve. The `routine` scope selects one declared cell per environment and is kept for local and on-demand runs.
+`testdata/git-compatibility.json` is the executable source for the closed Git `2.54`/`2.55`/`2.56` claim across Linux, macOS, native Windows, and WSL. Routine pull request CI does not run the matrix. All twelve cells run on the release pull request as a merge gate, and a tagged full release must produce one successful evidence document for all twelve. The `routine` scope selects one declared cell per environment and is kept for local and on-demand runs.
 
 ```sh
 go run -tags integration ./test/e2e/cmd/compatibility matrix --scope routine
 go run -tags integration ./test/e2e/cmd/compatibility matrix --scope release
 go run -tags integration ./test/e2e/cmd/compatibility verify-docs
-go run -tags integration ./test/e2e/cmd/compatibility provision --cell linux-git-2.55 --prefix /tmp/repokeeper-git
+go run -tags integration ./test/e2e/cmd/compatibility provision --cell linux-git-2.56 --prefix /tmp/repokeeper-git
 ```
 
 Provisioning downloads only the declared archive, verifies its SHA-256, installs beneath the supplied prefix, and requires exact `git --version` output. WSL imports the pinned Canonical Noble `20240423` rootfs as WSL1, executes Linux binaries inside it, and unregisters the job-owned distribution during always-run cleanup. A cell never falls back to runner Git or another environment.
