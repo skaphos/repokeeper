@@ -2,7 +2,7 @@
 
 ## Compatibility qualification boundary
 
-A `v*` tag is an immutable release candidate, not a published release. The release workflow first expands the version-controlled closed Git matrix from `test/e2e/testdata/git-compatibility.json` and runs all twelve Git `2.53`/`2.54`/`2.55` cells across Linux, macOS, native Windows, and WSL with `fail-fast: false`.
+A `v*` tag is an immutable release candidate, not a published release. The release workflow first expands the version-controlled closed Git matrix from `test/e2e/testdata/git-compatibility.json` and runs all twelve Git `2.54`/`2.55`/`2.56` cells across Linux, macOS, native Windows, and WSL with `fail-fast: false`.
 
 Each read-only qualification job provisions the checksum-pinned Git input beneath a job-owned prefix, verifies the exact version, runs the same E2E package, and uploads bounded evidence. WSL uses the pinned Canonical Noble `20240423` rootfs as WSL1 and unregisters it during always-run cleanup. The final evidence gate requires exactly one successful, digest-matching result for every declared cell at the candidate tag and commit.
 

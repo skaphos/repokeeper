@@ -88,7 +88,7 @@ func Validate(declaration Declaration) error {
 	if declaration.SchemaVersion != 1 {
 		return fmt.Errorf("schema_version: got %d, want 1", declaration.SchemaVersion)
 	}
-	wantedMinors := []string{"2.53", "2.54", "2.55"}
+	wantedMinors := []string{"2.54", "2.55", "2.56"}
 	if !equalStrings(declaration.SupportedMinors, wantedMinors) {
 		return fmt.Errorf("supported_minors: got %v, want ordered closed window %v", declaration.SupportedMinors, wantedMinors)
 	}
@@ -193,9 +193,13 @@ func VerifyDocs(declaration Declaration, design []byte) error {
 	if err := Validate(declaration); err != nil {
 		return err
 	}
-	for _, required := range []string{"2.53", "2.54", "2.55", "Linux", "macOS", "Windows", "WSL", "closed"} {
-		if !bytes.Contains(design, []byte(required)) {
-			return fmt.Errorf("DESIGN.md compatibility summary missing %q", required)
+	required := append([]string{"Linux", "macOS", "Windows", "WSL", "closed"}, declaration.SupportedMinors...)
+	for _, cell := range declaration.Cells {
+		required = append(required, cell.GitPatch)
+	}
+	for _, want := range required {
+		if !bytes.Contains(design, []byte(want)) {
+			return fmt.Errorf("DESIGN.md compatibility summary missing %q", want)
 		}
 	}
 	return nil
